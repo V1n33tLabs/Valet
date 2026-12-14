@@ -4318,7 +4318,7 @@ dependencies = [
 
 [[package]]
 name = "valet"
-version = "0.2.6"
+version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",

@@ -106,7 +106,10 @@ export function AccountsView({
                   account={account}
                   isActive={account.id === activeId}
                   onSelect={() => onSelect(account.id)}
-                  onLaunch={() => onLaunch(account.id)}
+                  onLaunch={() => {
+                    setProfileAccount(account);
+                    onLaunch(account.id);
+                  }}
                   onRemove={() => onRemove(account.id)}
                   onRefresh={() => onRefresh(account.id)}
                   launching={launchingId === account.id}

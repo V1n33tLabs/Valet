@@ -26,6 +26,73 @@
   --radius-card: 16px;
 }
 
+:root {
+  --accent-primary: #ff4655;
+  --accent-secondary: #f4f4f5;
+  --bg-app: #08080c;
+  --bg-surface: #0d0e14;
+  --bg-elevated: #090a0f;
+}
+
+html[data-theme="valet"] { --bg-app: #08080c; --bg-surface: #0d0e14; --bg-elevated: #090a0f; }
+html[data-theme="black"] { --bg-app: #030305; --bg-surface: #08080b; --bg-elevated: #050508; }
+html[data-theme="radiant"] { --bg-app: #0b080b; --bg-surface: #120c10; --bg-elevated: #0d090c; }
+html[data-theme="icebox"] { --bg-app: #060d14; --bg-surface: #0a1520; --bg-elevated: #071018; }
+html[data-theme="lotus"] { --bg-app: #10080e; --bg-surface: #180c15; --bg-elevated: #120910; }
+html[data-theme="reaver"] { --bg-app: #090712; --bg-surface: #100c1e; --bg-elevated: #0b0916; }
+html[data-theme="prime"] { --bg-app: #0c0a05; --bg-surface: #141008; --bg-elevated: #0e0b06; }
+html[data-theme="glitchpop"] { --bg-app: #0c0712; --bg-surface: #140c1e; --bg-elevated: #0e0916; }
+html[data-theme="sovereign"] { --bg-app: #090b07; --bg-surface: #10140c; --bg-elevated: #0b0e09; }
+html[data-theme="elderflame"] { --bg-app: #120805; --bg-surface: #1a0d08; --bg-elevated: #140a06; }
+
+html[data-theme] body,
+html[data-theme] .bg-\[\#08080c\],
+html[data-theme] .bg-\[\#0e0e14\] {
+  background-color: var(--bg-app) !important;
+}
+html[data-theme] .bg-\[\#0d0e14\] {
+  background-color: var(--bg-surface) !important;
+}
+html[data-theme] .bg-\[\#090a0f\] {
+  background-color: var(--bg-elevated) !important;
+}
+
+@keyframes viewFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-view-enter {
+  animation: viewFadeSlide 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html[data-theme] .bg-\[\#ff4655\] {
+  background-color: var(--accent-primary) !important;
+}
+html[data-theme] .text-\[\#ff4655\] {
+  color: var(--accent-primary) !important;
+}
+html[data-theme] .border-\[\#ff4655\] {
+  border-color: var(--accent-primary) !important;
+}
+
+html[data-no-blur="1"] *,
+html[data-perf="1"] * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-reduce-anim="1"] *,
+html[data-perf="1"] * {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+}
+
 @layer base {
   * {
     box-sizing: border-box;
@@ -76,4 +143,20 @@
 [data-tauri-drag-region] button,
 [data-tauri-drag-region] input {
   -webkit-app-region: no-drag;
+}
+
+/* Sleek dark obsidian scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 70, 85, 0.55);
 }

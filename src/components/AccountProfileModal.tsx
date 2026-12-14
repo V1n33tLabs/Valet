@@ -1,8 +1,8 @@
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, CheckCircle2, Zap, Star, Coins, ShoppingBag, Sparkles, Clock, Loader2, Gift, Award, Swords } from "lucide-react";
+import { X, CheckCircle2, Zap, Star, Coins, ShoppingBag, Sparkles, Clock, Loader2, Gift, Award, Swords, Radio, RefreshCw } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import type { Account, FetchedStoreData, MatchHistoryEntry } from "../types/account";
+import type { Account, FetchedStoreData, LiveMatchData, MatchHistoryEntry } from "../types/account";
 import { getRankLabel, getRankIconUrl, getUniqueAccountCard } from "../utils/rankHelpers";
 import { resolveSkinLevel, resolveAccessory, formatCountdown, type ResolvedStoreItem } from "../utils/storeHelpers";
 import { resolveAgent, resolveMapName, type ResolvedAgent } from "../utils/matchHelpers";
@@ -26,6 +26,9 @@ export function AccountProfileModal({
   const [resolvedSkins, setResolvedSkins] = useState<Record<string, ResolvedStoreItem>>({});
   const [resolvedAccessories, setResolvedAccessories] = useState<Record<string, ResolvedStoreItem>>({});
   const [matchesData, setMatchesData] = useState<MatchHistoryEntry[] | null>(null);
+  const [liveMatch, setLiveMatch] = useState<LiveMatchData | null>(null);
+  const [liveMapName, setLiveMapName] = useState<string>("");
+  const [liveLoading, setLiveLoading] = useState(false);
   const [resolvedAgents, setResolvedAgents] = useState<Record<string, ResolvedAgent>>({});
   const [resolvedMaps, setResolvedMaps] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
@@ -36,6 +39,30 @@ export function AccountProfileModal({
     priceText: string;
     discountBadge?: string;
   } | null>(null);
+
+  const handleRefreshLiveMatch = async () => {
+    if (!account?.profileId || liveLoading) return;
+    setLiveLoading(true);
+    try {
+      const lm = await invoke<LiveMatchData>("fetch_live_match", {
+        profileId: account.profileId,
+        fallbackRegion: account.region ?? null,
+      });
+      setLiveMatch(lm);
+      if (lm.inMatch) {
+        if (lm.mapId) setLiveMapName(await resolveMapName(lm.mapId));
+        const agentIds = Array.from(new Set(lm.players.map((p) => p.agentId).filter(Boolean) as string[]));
+        const agentEntries = await Promise.all(
+          agentIds.map(async (id) => [id, await resolveAgent(id)] as const)
+        );
+        setResolvedAgents((prev) => ({ ...prev, ...Object.fromEntries(agentEntries) }));
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLiveLoading(false);
+    }
+  };
 
   const handleOpenRedeem = async () => {
     if (!account?.profileId) return;
@@ -139,7 +166,7 @@ export function AccountProfileModal({
           animate={{ scale: 1, opacity: 1, y: 0 }}
           exit={{ scale: 0.95, opacity: 0, y: 12 }}
           onClick={(e) => e.stopPropagation()}
-          className="relative w-full max-w-3xl max-h-[88vh] rounded-2xl bg-[#11121a] border border-white/15 overflow-hidden flex flex-col shadow-2xl"
+          className="relative w-full max-w-4xl max-h-[90vh] rounded-2xl bg-[#11121a] border border-white/15 overflow-hidden flex flex-col shadow-2xl"
         >
           {/* Top Banner */}
           <div className="relative h-36 shrink-0 bg-[#181924] overflow-hidden">
@@ -264,6 +291,101 @@ export function AccountProfileModal({
                 <span>Loading Daily Store &amp; Accessories…</span>
               </div>
             )}
+
+            {/* Live Match */}
+            <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Radio size={14} className={liveMatch?.inMatch ? "text-[#00f0d6] animate-pulse" : "text-gray-400"} />
+                  <span className="text-xs font-bold uppercase tracking-wider text-white">
+                    Live Match
+                  </span>
+                  {liveMatch?.inMatch && (
+                    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-[#00f0d6]/15 text-[#00f0d6] border border-[#00f0d6]/30 capitalize">
+                      {liveMatch.phase === "pregame" ? "Agent Select" : "In Game"} • {liveMapName || "Match"} • {
+                        ({
+                          competitive: "Competitive",
+                          unrated: "Unrated",
+                          swiftplay: "Swiftplay",
+                          spikerush: "Spike Rush",
+                          deathmatch: "Deathmatch",
+                          hurm: "Team Deathmatch",
+                          premier: "Premier",
+                        } as Record<string, string>)[liveMatch.queueId.toLowerCase()] ?? liveMatch.queueId
+                      }
+                    </span>
+                  )}
+                </div>
+                <button
+                  onClick={handleRefreshLiveMatch}
+                  disabled={liveLoading}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white/[0.06] hover:bg-white/10 border border-white/10 text-gray-200 transition-all cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw size={11} className={liveLoading ? "animate-spin" : ""} />
+                  <span>{liveLoading ? "Checking…" : "Check Live Match"}</span>
+                </button>
+              </div>
+
+              {liveMatch && !liveMatch.inMatch && (
+                <p className="text-xs text-gray-400">
+                  Not currently in an active match or agent select.
+                </p>
+              )}
+
+              {liveMatch?.inMatch && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {liveMatch.players.map((p) => {
+                    const agent = p.agentId ? resolvedAgents[p.agentId] : undefined;
+                    const isBlue = p.teamId === "Blue";
+                    const displayName = p.incognito ? `${agent?.name ?? "Player"} (Hidden)` : p.riotId;
+                    return (
+                      <div
+                        key={p.puuid}
+                        className={`px-3 py-2.5 rounded-xl border flex items-center justify-between gap-3 ${
+                          isBlue
+                            ? "bg-sky-500/[0.06] border-sky-500/20"
+                            : "bg-red-500/[0.06] border-red-500/20"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-black/40 border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                            {agent?.iconUrl ? (
+                              <img src={agent.iconUrl} alt={agent.name} className="w-full h-full object-cover" />
+                            ) : (
+                              <Swords size={13} className="text-gray-400" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-white truncate">
+                              {displayName}
+                            </p>
+                            <p className="text-[10px] font-mono text-gray-400">
+                              {p.level > 0 ? `Lvl ${p.level}` : "Lvl Hidden"}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <img
+                            src={getRankIconUrl(p.rankTier, p.rankDivision)}
+                            alt={p.rankTier}
+                            className="w-6 h-6 object-contain"
+                          />
+                          <div className="text-right">
+                            <p className="text-[11px] font-bold text-gray-200 leading-tight">
+                              {getRankLabel(p.rankTier, p.rankDivision)}
+                            </p>
+                            <p className="text-[10px] font-mono text-gray-400 leading-tight">
+                              {p.peakTier ? `Peak: ${getRankLabel(p.peakTier, p.peakDivision ?? 1)}` : `${p.rr} RR`}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             {/* Daily Store */}
             {storeData && (

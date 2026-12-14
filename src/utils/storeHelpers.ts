@@ -79,3 +79,8 @@ export function formatCountdown(seconds: number): string {
   if (d > 0) return `${d}d ${h}h`;
   return `${h}h ${m}m`;
 }
+
+export function clearStoreCatalogCache(): void {
+  skinCache.clear();
+  accessoryCache.clear();
+}

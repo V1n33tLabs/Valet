@@ -1,77 +1,290 @@
-import { motion } from "framer-motion";
-import { User, Settings, Plus } from "lucide-react";
+import { useState } from "react";
+import {
+  LayoutGrid,
+  Users,
+  Radio,
+  Sparkles,
+  TrendingUp,
+  Briefcase,
+  Search,
+  History,
+  FileText,
+  ShoppingBag,
+  MessageSquare,
+  Trophy,
+  Settings,
+  UserCheck,
+  RefreshCw,
+  Shield,
+  Check,
+  ChevronUp,
+} from "lucide-react";
+import type { Account } from "../types/account";
+import { getRankColor, getRankIconUrl, getRankLabel, getUniqueAccountCard } from "../utils/rankHelpers";
 
-type View = "accounts" | "settings";
+export type AppView =
+  | "dashboard"
+  | "friends"
+  | "live"
+  | "ai-analysis"
+  | "progression"
+  | "loadout"
+  | "player-search"
+  | "matches"
+  | "memo"
+  | "activity"
+  | "shop"
+  | "discord"
+  | "leaderboard"
+  | "settings"
+  | "accounts";
 
 interface SidebarProps {
-  view: View;
-  onViewChange: (v: View) => void;
+  view: AppView;
+  onViewChange: (view: AppView) => void;
+  accounts: Account[];
   accountCount: number;
-  onAddAccount: () => void;
+  activeAccount: Account | null;
+  onSelectAccount: (id: string) => void;
 }
 
-const NAV = [
-  { id: "accounts" as View, icon: User, label: "Accounts" },
-  { id: "settings" as View, icon: Settings, label: "Settings" },
-];
+interface NavItem {
+  id: AppView;
+  label: string;
+  icon: typeof LayoutGrid;
+  badge?: string | number;
+}
 
-export function Sidebar({ view, onViewChange, accountCount, onAddAccount }: SidebarProps) {
+interface NavSection {
+  title: string;
+  items: NavItem[];
+}
+
+export function Sidebar({
+  view,
+  onViewChange,
+  accounts,
+  accountCount,
+  activeAccount,
+  onSelectAccount,
+}: SidebarProps) {
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const sections: NavSection[] = [
+    {
+      title: "Play",
+      items: [
+        { id: "dashboard", label: "Dashboard", icon: LayoutGrid },
+        { id: "friends", label: "Friends", icon: Users },
+        { id: "live", label: "Live Match", icon: Radio },
+        { id: "ai-analysis", label: "AI Overview", icon: Sparkles },
+      ],
+    },
+    {
+      title: "Track",
+      items: [
+        { id: "progression", label: "Progression", icon: TrendingUp },
+        { id: "loadout", label: "Loadout", icon: Briefcase },
+        { id: "player-search", label: "Player Search", icon: Search },
+        { id: "matches", label: "Match History", icon: History },
+        { id: "memo", label: "Memo", icon: FileText },
+      ],
+    },
+    {
+      title: "Discover",
+      items: [
+        { id: "shop", label: "Shop", icon: ShoppingBag },
+        { id: "discord", label: "Discord", icon: MessageSquare },
+        { id: "leaderboard", label: "Leaderboard", icon: Trophy },
+      ],
+    },
+    {
+      title: "App",
+      items: [
+        { id: "settings", label: "Settings", icon: Settings },
+        {
+          id: "accounts",
+          label: "Account",
+          icon: UserCheck,
+          badge: accountCount > 0 ? accountCount : undefined,
+        },
+      ],
+    },
+  ];
+
+  const rankTier = activeAccount?.overview?.rank?.tier ?? "Unranked";
+  const rankDivision = activeAccount?.overview?.rank?.division ?? 0;
+  const activeRankColor = getRankColor(rankTier);
+  const activeRankLabel = getRankLabel(rankTier, rankDivision);
+  const displayName =
+    activeAccount?.riotId?.split("#")[0] || activeAccount?.displayName || "Account";
+  const activeCardUrl = activeAccount
+    ? activeAccount.overview?.playerCardUrl ||
+      getUniqueAccountCard(activeAccount.puuid || activeAccount.id || displayName)
+    : null;
+
   return (
-    <div
-      className="flex flex-col w-18 h-full border-r shrink-0 glass-panel"
-      style={{ borderColor: "rgba(255, 255, 255, 0.06)" }}
-    >
-      {/* Nav items */}
-      <div className="flex flex-col items-center gap-3 pt-5 flex-1">
-        {NAV.map(({ id, icon: Icon, label }) => {
-          const active = view === id;
-          return (
-            <button
-              key={id}
-              onClick={() => onViewChange(id)}
-              title={label}
-              className="relative w-11 h-11 rounded-2xl flex items-center justify-center transition-all duration-200 group cursor-pointer"
-              style={{
-                background: active ? "rgba(255, 70, 85, 0.15)" : "transparent",
-                color: active ? "#ff4655" : "#72748b",
-                border: active ? "1px solid rgba(255, 70, 85, 0.3)" : "1px solid transparent",
-              }}
-            >
-              {active && (
-                <motion.div
-                  layoutId="sidebar-active"
-                  className="absolute left-0 top-2.5 bottom-2.5 w-1 rounded-r-full shadow-[0_0_8px_#ff4655]"
-                  style={{ background: "#ff4655" }}
-                />
-              )}
-              <Icon size={19} className="transition-transform group-hover:scale-110" />
-              {/* Tooltip */}
-              <div
-                className="absolute left-16 px-3 py-1.5 rounded-xl text-xs font-bold pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap z-50 shadow-xl border border-white/10"
-                style={{ background: "#161722", color: "#fff" }}
-              >
-                {label}
-                {id === "accounts" && accountCount > 0 && (
-                  <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-black bg-[#ff4655] text-white">
-                    {accountCount}
-                  </span>
-                )}
-              </div>
-            </button>
-          );
-        })}
+    <aside className="w-60 flex-shrink-0 bg-[#09090d] border-r border-white/[0.06] flex flex-col justify-between py-3.5 px-3 select-none h-full">
+      {/* Brand Header */}
+      <div className="flex items-center gap-2.5 px-2.5 pb-3.5 border-b border-white/[0.06] shrink-0">
+        <img
+          src="/valet-icon.png"
+          alt="Valet"
+          className="w-7 h-7 rounded-lg object-contain"
+        />
+        <span className="text-base font-black tracking-wider text-white uppercase">
+          VALET
+        </span>
       </div>
 
-      {/* Add account button */}
-      <div className="flex items-center justify-center pb-5">
-        <button
-          onClick={onAddAccount}
-          title="Add Account"
-          className="w-11 h-11 rounded-2xl flex items-center justify-center transition-all duration-200 cursor-pointer text-gray-400 hover:text-[#ff4655] hover:border-[#ff4655]/40 hover:bg-[#ff4655]/10 border border-dashed border-white/10"
-        >
-          <Plus size={18} />
-        </button>
+      {/* Navigation Sections — evenly spaced across full height */}
+      <div className="flex-1 min-h-0 flex flex-col justify-evenly py-2 overflow-y-auto pr-0.5 gap-2">
+        {sections.map((section) => (
+          <div key={section.title} className="space-y-1">
+            <div className="px-3 text-[11px] font-bold uppercase tracking-wider text-gray-500">
+              {section.title}
+            </div>
+            <div className="space-y-1">
+              {section.items.map((item) => {
+                const Icon = item.icon;
+                const isActive = view === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => onViewChange(item.id)}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] font-semibold transition-all duration-150 ${
+                      isActive
+                        ? "bg-[#1a1116] text-white border border-[#ff4655]/35 shadow-[0_0_16px_rgba(255,70,85,0.12)]"
+                        : "text-gray-400 hover:text-gray-100 hover:bg-white/[0.04] border border-transparent"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Icon
+                        className={`w-4 h-4 flex-shrink-0 ${
+                          isActive ? "text-[#ff4655]" : "text-gray-500"
+                        }`}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </div>
+                    {item.badge !== undefined && (
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                          isActive
+                            ? "bg-[#ff4655] text-white"
+                            : "bg-white/[0.07] text-gray-300"
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </div>
-    </div>
+
+      {/* Bottom Active Account Profile Pill + Quick Switcher */}
+      <div className="pt-2.5 border-t border-white/[0.06] relative">
+        {switcherOpen && accounts.length > 0 && (
+          <div className="absolute bottom-full left-0 right-0 mb-2 rounded-xl bg-[#12131c] border border-white/15 shadow-2xl p-1.5 z-50 max-h-64 overflow-y-auto space-y-0.5">
+            <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-gray-500 flex items-center justify-between">
+              <span>Switch App Account</span>
+              <button
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  onViewChange("accounts");
+                }}
+                className="text-[#ff4655] hover:underline"
+              >
+                Manage
+              </button>
+            </div>
+            {accounts.map((acc) => {
+              const isSelected = acc.id === activeAccount?.id;
+              const name = acc.riotId || acc.displayName;
+              const rTier = acc.overview?.rank?.tier ?? "Unranked";
+              const rDiv = acc.overview?.rank?.division ?? 0;
+              return (
+                <button
+                  key={acc.id}
+                  onClick={() => {
+                    onSelectAccount(acc.id);
+                    setSwitcherOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-all ${
+                    isSelected
+                      ? "bg-[#ff4655]/15 text-white"
+                      : "hover:bg-white/[0.06] text-gray-300"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold truncate">{name}</div>
+                    <div className="text-[10px] text-gray-400">
+                      {acc.region ?? "AP"} • {getRankLabel(rTier, rDiv)}
+                    </div>
+                  </div>
+                  {isSelected && <Check className="w-3.5 h-3.5 text-[#ff4655] flex-shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {activeAccount ? (
+          <button
+            onClick={() => setSwitcherOpen((v) => !v)}
+            title="Change active account in app"
+            className="w-full flex items-center justify-between gap-2 p-2 rounded-xl bg-[#0e0f15] hover:bg-[#14151e] border border-white/[0.07] transition-all text-left group"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              {activeCardUrl ? (
+                <img
+                  src={activeCardUrl}
+                  alt={displayName}
+                  className="w-9 h-9 rounded-lg object-cover border border-white/10 flex-shrink-0"
+                />
+              ) : (
+                <div className="w-9 h-9 rounded-lg bg-white/5 flex items-center justify-center flex-shrink-0">
+                  <Shield className="w-4 h-4 text-gray-500" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white truncate uppercase tracking-wide">
+                  {displayName}
+                </div>
+                <div className="flex items-center gap-1.5 mt-0.5">
+                  {rankTier !== "Unranked" && (
+                    <img
+                      src={getRankIconUrl(rankTier, rankDivision)}
+                      alt={activeRankLabel}
+                      className="w-3.5 h-3.5 object-contain flex-shrink-0"
+                    />
+                  )}
+                  <span
+                    className="text-[11px] font-semibold truncate"
+                    style={{ color: activeRankColor }}
+                  >
+                    {activeRankLabel}
+                  </span>
+                </div>
+              </div>
+            </div>
+            {switcherOpen ? (
+              <ChevronUp className="w-3.5 h-3.5 text-white flex-shrink-0" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5 text-gray-500 group-hover:text-white flex-shrink-0 transition-colors" />
+            )}
+          </button>
+        ) : (
+          <button
+            onClick={() => onViewChange("accounts")}
+            className="w-full p-2.5 rounded-xl bg-[#ff4655]/10 hover:bg-[#ff4655]/20 border border-[#ff4655]/25 text-[11px] font-bold text-[#ff4655] text-center transition-all"
+          >
+            + Add Account
+          </button>
+        )}
+      </div>
+    </aside>
   );
 }

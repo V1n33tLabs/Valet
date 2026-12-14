@@ -1,12 +1,18 @@
+mod discord_rpc;
+mod overlay_hotkey;
 mod riot_api;
 mod riot_client;
 
 use std::fs;
 use std::process::Command;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
 
-use riot_api::{FetchedAccountData, FetchedStoreData, MatchHistoryEntry};
+use riot_api::{
+    BattlepassProgress, FetchedAccountData, FetchedLoadoutData, FetchedStoreData, LeaderboardData,
+    LiveMatchData, MatchDetailsData, MatchHistoryEntry, PartyData, PlayerLookupResult,
+    RiotChatMessage, RiotFriend,
+};
 use riot_client::{
     find_riot_client_exe, get_profiles_dir, has_saved_session, kill_riot_processes,
     open_riot_for_fresh_login, restore_profile_session, snapshot_current_session,
@@ -87,20 +93,301 @@ async fn fetch_account_store(
 
 /// Fetches last 5 competitive matches for a saved account profile
 #[tauri::command]
+async fn fetch_lineups_results(
+    map: String,
+    result_type: String,
+    side: i32,
+    abilities: Vec<String>,
+    start_results: u32,
+    num_results: u32,
+) -> Result<serde_json::Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let payload = serde_json::json!({
+        "map": map,
+        "abilities": abilities,
+        "start": serde_json::Value::Null,
+        "end": serde_json::Value::Null,
+        "type": result_type,
+        "side": side,
+        "num_results": num_results,
+        "start_results": start_results,
+        "user_token": serde_json::Value::Null
+    });
+    let res = client
+        .post("https://lineupsvalorant.com/get_results")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach lineups API: {e}"))?;
+    res.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid lineups JSON: {e}"))
+}
+
+#[tauri::command]
+async fn fetch_lineup_detail(id: u64, result_type: String) -> Result<serde_json::Value, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let (url, payload) = if result_type == "setup" {
+        (
+            "https://lineupsvalorant.com/get_setup",
+            serde_json::json!({ "setup_id": id }),
+        )
+    } else {
+        (
+            "https://lineupsvalorant.com/get_lineup",
+            serde_json::json!({ "id": id }),
+        )
+    };
+    let res = client
+        .post(url)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch lineup detail: {e}"))?;
+    res.json::<serde_json::Value>()
+        .await
+        .map_err(|e| format!("Invalid lineup detail JSON: {e}"))
+}
+
+#[tauri::command]
+async fn fetch_live_player_loadout(
+    profile_id: Option<String>,
+    fallback_region: Option<String>,
+    target_puuid: String,
+) -> Result<riot_api::FetchedLoadoutData, String> {
+    riot_api::fetch_live_player_loadout(
+        profile_id.as_deref(),
+        fallback_region.as_deref(),
+        &target_puuid,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn fetch_player_scout(
+    profile_id: Option<String>,
+    fallback_region: Option<String>,
+    target_puuid: String,
+) -> Result<Vec<riot_api::MatchHistoryEntry>, String> {
+    riot_api::fetch_player_scout(
+        profile_id.as_deref(),
+        fallback_region.as_deref(),
+        &target_puuid,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn fetch_player_rank_history(
+    profile_id: Option<String>,
+    fallback_region: Option<String>,
+    target_puuid: String,
+) -> Result<riot_api::PlayerRankProfile, String> {
+    riot_api::fetch_player_rank_history(
+        profile_id.as_deref(),
+        fallback_region.as_deref(),
+        &target_puuid,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn fetch_image_data_url(url: String) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = reqwest::get(&url)
+        .await
+        .map_err(|e| format!("Failed to fetch image: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read image bytes: {e}"))?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(format!("data:image/png;base64,{b64}"))
+}
+
+#[tauri::command]
+fn save_card_png(filename: String, base64_data: String) -> Result<String, String> {
+    use base64::Engine;
+    use std::os::windows::process::CommandExt;
+    let clean_b64 = base64_data
+        .split(',')
+        .last()
+        .unwrap_or(&base64_data)
+        .trim();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(clean_b64)
+        .map_err(|e| format!("Failed to decode PNG: {e}"))?;
+    let safe_name = filename.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let ps_script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = 'PNG Image (*.png)|*.png'; $d.FileName = '{}'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}",
+        safe_name.replace('\'', "''")
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", &ps_script])
+        .creation_flags(0x08000000)
+        .output()
+        .map_err(|e| format!("Failed to open save dialog: {e}"))?;
+    let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if chosen.is_empty() {
+        return Ok("Cancelled".to_string());
+    }
+    let target = std::path::PathBuf::from(&chosen);
+    std::fs::write(&target, &bytes).map_err(|e| format!("Failed to write file: {e}"))?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 async fn fetch_match_history(
     profile_id: String,
     fallback_region: Option<String>,
+    start_index: Option<u32>,
+    count: Option<u32>,
 ) -> Result<Vec<MatchHistoryEntry>, String> {
-    riot_api::fetch_match_history(Some(&profile_id), fallback_region.as_deref())
+    riot_api::fetch_match_history(
+        Some(&profile_id),
+        fallback_region.as_deref(),
+        start_index,
+        count,
+    )
+    .await
+    .map_err(|e| format!("Match history fetch failed: {}", e))
+}
+
+/// Fetches live match (pregame / core-game) lobby details for a saved account profile
+#[tauri::command]
+async fn fetch_live_match(
+    profile_id: String,
+    fallback_region: Option<String>,
+) -> Result<LiveMatchData, String> {
+    riot_api::fetch_live_match(Some(&profile_id), fallback_region.as_deref())
         .await
-        .map_err(|e| format!("Match history fetch failed: {}", e))
+        .map_err(|e| format!("Live match fetch failed: {}", e))
+}
+
+/// Fetches equipped weapon skins, player card, and title for a saved account profile
+#[tauri::command]
+async fn fetch_account_loadout(
+    profile_id: String,
+    fallback_region: Option<String>,
+) -> Result<FetchedLoadoutData, String> {
+    riot_api::fetch_account_loadout(Some(&profile_id), fallback_region.as_deref())
+        .await
+        .map_err(|e| format!("Loadout fetch failed: {}", e))
+}
+
+/// Fetches live Riot friends list & presences from the running Riot Client
+#[tauri::command]
+async fn fetch_riot_friends() -> Result<Vec<RiotFriend>, String> {
+    riot_api::fetch_riot_friends().await
+}
+
+/// Fetches direct chat messages with a friend from the running Riot Client
+#[tauri::command]
+async fn fetch_friend_requests() -> Result<Vec<riot_api::RiotFriendRequest>, String> {
+    riot_api::fetch_friend_requests().await
+}
+
+#[tauri::command]
+async fn respond_friend_request(
+    puuid: String,
+    game_name: String,
+    game_tag: String,
+    accept: bool,
+) -> Result<(), String> {
+    riot_api::respond_friend_request(&puuid, &game_name, &game_tag, accept).await
+}
+
+#[tauri::command]
+async fn fetch_friend_messages(pid: String) -> Result<Vec<RiotChatMessage>, String> {
+    riot_api::fetch_friend_messages(&pid).await
+}
+
+/// Sends a direct chat message to a friend via the running Riot Client
+#[tauri::command]
+async fn send_friend_message(pid: String, message: String) -> Result<(), String> {
+    riot_api::send_friend_message(&pid, &message).await
+}
+
+/// Fetches live VALORANT Lobby & Party state (members, ready, queue, accessibility, pings)
+#[tauri::command]
+async fn fetch_party_lobby(
+    profile_id: String,
+    fallback_region: Option<String>,
+) -> Result<PartyData, String> {
+    riot_api::fetch_party_lobby(Some(&profile_id), fallback_region.as_deref()).await
+}
+
+#[tauri::command]
+async fn fetch_battlepass(
+    profile_id: String,
+    fallback_region: Option<String>,
+) -> Result<BattlepassProgress, String> {
+    riot_api::fetch_battlepass(Some(&profile_id), fallback_region.as_deref()).await
+}
+
+#[tauri::command]
+async fn fetch_match_details(
+    profile_id: String,
+    match_id: String,
+    fallback_region: Option<String>,
+) -> Result<MatchDetailsData, String> {
+    riot_api::fetch_match_details(Some(&profile_id), &match_id, fallback_region.as_deref()).await
+}
+
+#[tauri::command]
+async fn lookup_player_by_riot_id(
+    profile_id: String,
+    fallback_region: Option<String>,
+    game_name: String,
+    tag_line: String,
+) -> Result<PlayerLookupResult, String> {
+    riot_api::lookup_player_by_riot_id(
+        Some(&profile_id),
+        fallback_region.as_deref(),
+        &game_name,
+        &tag_line,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn fetch_leaderboard(
+    profile_id: Option<String>,
+    region: String,
+    start_index: u32,
+    size: u32,
+) -> Result<LeaderboardData, String> {
+    riot_api::fetch_leaderboard(profile_id.as_deref(), &region, start_index, size).await
+}
+
+/// Performs a VALORANT party action (queue, accessibility, start_queue, leave_queue, ready, invite, join_code)
+#[tauri::command]
+async fn party_action(
+    profile_id: String,
+    fallback_region: Option<String>,
+    action: String,
+    value: Option<String>,
+) -> Result<(), String> {
+    riot_api::party_action(
+        Some(&profile_id),
+        fallback_region.as_deref(),
+        &action,
+        value.as_deref(),
+    )
+    .await
 }
 
 /// Swaps the saved Riot session for `profile_id` and launches VALORANT
 #[tauri::command]
 fn launch_account(profile_id: String, custom_path: Option<String>) -> Result<String, String> {
-    // 1. Kill any running Riot Client / VALORANT processes
+    // 1. Kill any running Riot Client / VALORANT processes and wait for handles/mutexes to clear
     kill_riot_processes();
+    std::thread::sleep(std::time::Duration::from_millis(500));
 
     // 2. Restore this account's RiotGamesPrivateSettings.yaml
     restore_profile_session(&profile_id)?;
@@ -113,6 +400,42 @@ fn launch_account(profile_id: String, custom_path: Option<String>) -> Result<Str
         .args(["--launch-product=valorant", "--launch-patchline=live"])
         .spawn()
         .map_err(|e| format!("Failed to launch Riot Client: {}", e))?;
+
+    // 5. Trigger Play via Riot Client's local product-launcher API once the lockfile is ready
+    tauri::async_runtime::spawn(async move {
+        if let Ok(lock_path) = riot_client::get_lockfile_path() {
+            for _ in 0..30 {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if lock_path.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+                    if let Ok(content) = fs::read_to_string(&lock_path) {
+                        let parts: Vec<&str> = content.trim().split(':').collect();
+                        if parts.len() >= 4 {
+                            let port = parts[2];
+                            let password = parts[3];
+                            use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+                            let auth = format!("Basic {}", B64.encode(format!("riot:{}", password)));
+                            if let Ok(client) = reqwest::Client::builder()
+                                .danger_accept_invalid_certs(true)
+                                .timeout(std::time::Duration::from_secs(5))
+                                .build()
+                            {
+                                let _ = client
+                                    .post(format!(
+                                        "https://127.0.0.1:{}/product-launcher/v1/products/valorant/patchlines/live",
+                                        port
+                                    ))
+                                    .header(reqwest::header::AUTHORIZATION, auth)
+                                    .send()
+                                    .await;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    });
 
     Ok(format!("Launched VALORANT via {}", riot_client.display()))
 }
@@ -208,10 +531,82 @@ async fn download_and_install_update(app: AppHandle, url: String) -> Result<(), 
     Ok(())
 }
 
+#[tauri::command]
+async fn check_discord_ipc() -> bool {
+    tauri::async_runtime::spawn_blocking(discord_rpc::check_discord_ipc)
+        .await
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn set_discord_presence(
+    enabled: bool,
+    details: String,
+    state: String,
+    large_image: Option<String>,
+    large_text: Option<String>,
+    small_image: Option<String>,
+    small_text: Option<String>,
+    start_timestamp: Option<u64>,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        discord_rpc::set_discord_presence(
+            enabled,
+            details,
+            state,
+            large_image,
+            large_text,
+            small_image,
+            small_text,
+            start_timestamp,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn toggle_live_overlay(app: AppHandle, always_on_top: bool) -> Result<bool, String> {
+    overlay_hotkey::toggle_overlay_window(&app, always_on_top)
+}
+
+#[tauri::command]
+fn set_overlay_hotkey(app: AppHandle, shortcut: String, enabled: bool) -> Result<(), String> {
+    overlay_hotkey::set_overlay_hotkey(app, shortcut, enabled)
+}
+
+#[tauri::command]
+fn set_overlay_always_on_top(app: AppHandle, on_top: bool) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("live-overlay") {
+        existing
+            .set_always_on_top(on_top)
+            .map_err(|e| format!("Failed to update always-on-top: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn close_live_overlay(app: AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("live-overlay") {
+        let _ = existing.close();
+        let _ = app.emit("overlay-visibility-changed", false);
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let _ = overlay_hotkey::set_overlay_hotkey(
+                app.handle().clone(),
+                "Alt+D".to_string(),
+                true,
+            );
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             detect_riot_client_path,
             check_active_riot_session,
@@ -220,6 +615,32 @@ pub fn run() {
             refresh_account_stats,
             fetch_account_store,
             fetch_match_history,
+            fetch_lineups_results,
+            fetch_lineup_detail,
+            fetch_image_data_url,
+            save_card_png,
+            fetch_live_match,
+            fetch_live_player_loadout,
+            fetch_player_scout,
+            fetch_player_rank_history,
+            lookup_player_by_riot_id,
+            fetch_account_loadout,
+            check_discord_ipc,
+            set_discord_presence,
+            toggle_live_overlay,
+            set_overlay_hotkey,
+            set_overlay_always_on_top,
+            close_live_overlay,
+            fetch_riot_friends,
+            fetch_friend_requests,
+            respond_friend_request,
+            fetch_friend_messages,
+            send_friend_message,
+            fetch_party_lobby,
+            fetch_leaderboard,
+            fetch_match_details,
+            fetch_battlepass,
+            party_action,
             launch_account,
             delete_account_profile,
             open_redeem_window,

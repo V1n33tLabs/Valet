@@ -1,73 +1,99 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Minus, Square, X } from "lucide-react";
+import { Minus, Square, X, Compass, Map, Crosshair, Users } from "lucide-react";
 
-export function TitleBar() {
-  const win = getCurrentWindow();
+export type TopMode = "companion" | "strategies" | "lineups";
+
+interface TitleBarProps {
+  topMode: TopMode;
+  onTopModeChange: (mode: TopMode) => void;
+  activePageTitle: string;
+  onQuickSwitchAccount: () => void;
+}
+
+export function TitleBar({
+  topMode,
+  onTopModeChange,
+  activePageTitle,
+  onQuickSwitchAccount,
+}: TitleBarProps) {
+  const appWindow = getCurrentWindow();
+
+  const modes: { id: TopMode; label: string; icon: typeof Compass }[] = [
+    { id: "companion", label: "Companion", icon: Compass },
+    { id: "strategies", label: "Strategies", icon: Map },
+    { id: "lineups", label: "Lineups", icon: Crosshair },
+  ];
 
   return (
     <div
       data-tauri-drag-region
-      className="flex items-center justify-between h-10 px-4 border-b shrink-0"
-      style={{ borderColor: "var(--color-border-subtle)", background: "var(--color-bg-deep)" }}
+      className="h-10 bg-[#09090d] border-b border-white/[0.06] flex items-center justify-between px-3 select-none z-50 flex-shrink-0"
     >
-      {/* Left: App identity */}
-      <div className="flex items-center gap-2 pointer-events-none select-none">
-        <div className="relative">
-          <img
-            src="/valet-icon.png"
-            alt="Valet"
-            className="w-5 h-5 rounded-md object-contain shadow-sm"
-          />
-          <div className="absolute -inset-0.5 bg-[#ff4655]/20 blur-xs rounded-md -z-10" />
-        </div>
-        <span className="text-xs font-black tracking-widest text-white uppercase">
-          VALET
-        </span>
-        <span className="text-[10px] px-1.5 py-0.2 rounded-full font-mono font-medium text-gray-400 bg-white/[0.06] border border-white/5">
-          v0.2.6
-        </span>
+      {/* Left: Companion | Strategies | Lineups mode tabs */}
+      <div className="flex items-center gap-1" data-tauri-drag-region="false">
+        {modes.map((m) => {
+          const Icon = m.icon;
+          const active = topMode === m.id;
+          return (
+            <button
+              key={m.id}
+              onClick={() => onTopModeChange(m.id)}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                active
+                  ? "bg-white/[0.08] text-white border border-white/[0.1]"
+                  : "text-gray-500 hover:text-gray-200 hover:bg-white/[0.04] border border-transparent"
+              }`}
+            >
+              <Icon className={`w-3.5 h-3.5 ${active ? "text-[#ff4655]" : "text-gray-500"}`} />
+              <span>{m.label}</span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* Right: Window controls */}
-      <div className="flex items-center gap-1" style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}>
-        <WinBtn onClick={() => win.minimize()} title="Minimize">
-          <Minus size={12} />
-        </WinBtn>
-        <WinBtn onClick={() => win.toggleMaximize()} title="Maximize">
-          <Square size={11} />
-        </WinBtn>
-        <WinBtn onClick={() => win.close()} title="Close" danger>
-          <X size={13} />
-        </WinBtn>
+      {/* Center: • ACTIVE PAGE TITLE */}
+      <div
+        data-tauri-drag-region
+        className="hidden sm:flex items-center gap-1.5 text-[11px] font-bold tracking-[0.16em] text-gray-300 uppercase pointer-events-none"
+      >
+        <span className="w-1.5 h-1.5 rounded-full bg-[#ff4655]" />
+        <span>{activePageTitle}</span>
+      </div>
+
+      {/* Right: Account Switcher + Window Controls */}
+      <div className="flex items-center gap-2" data-tauri-drag-region="false">
+        <button
+          onClick={onQuickSwitchAccount}
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] font-semibold text-gray-300 hover:text-white transition-all"
+        >
+          <Users className="w-3 h-3 text-[#ff4655]" />
+          <span>Accounts</span>
+        </button>
+
+        <div className="flex items-center gap-0.5 ml-1">
+          <button
+            onClick={() => appWindow.minimize()}
+            className="w-7 h-7 flex items-center justify-center rounded-md text-gray-400 hover:text-white hover:bg-white/10 transition-colors"
+            title="Minimize"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => appWindow.toggleMaximize()}
+            className="w-7 h-7 flex items-center justify-center rounded-md text-gray-400 hover:text-white hover:bg-white/10 transition-colors"
+            title="Maximize"
+          >
+            <Square className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() => appWindow.close()}
+            className="w-7 h-7 flex items-center justify-center rounded-md text-gray-400 hover:text-white hover:bg-[#ff4655] transition-colors"
+            title="Close"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
     </div>
-  );
-}
-
-function WinBtn({
-  children, onClick, title, danger,
-}: {
-  children: React.ReactNode;
-  onClick: () => void;
-  title: string;
-  danger?: boolean;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      title={title}
-      className="w-7 h-7 rounded flex items-center justify-center transition-colors duration-150"
-      style={{ color: "var(--color-text-muted)" }}
-      onMouseEnter={e => {
-        (e.currentTarget as HTMLElement).style.background = danger ? "var(--color-riot-red)" : "var(--color-bg-hover)";
-        (e.currentTarget as HTMLElement).style.color = "#fff";
-      }}
-      onMouseLeave={e => {
-        (e.currentTarget as HTMLElement).style.background = "transparent";
-        (e.currentTarget as HTMLElement).style.color = "var(--color-text-muted)";
-      }}
-    >
-      {children}
-    </button>
   );
 }

@@ -668,11 +668,31 @@ pub struct AccessoryStoreData {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct BundleItemOffer {
+    pub uuid: String,
+    #[serde(rename = "itemTypeId")]
+    pub item_type_id: String,
+    pub cost: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct FeaturedBundleData {
+    #[serde(rename = "bundleId")]
+    pub bundle_id: String,
+    #[serde(rename = "remainingSeconds")]
+    pub remaining_seconds: u64,
+    pub cost: u64,
+    pub items: Vec<BundleItemOffer>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct FetchedStoreData {
     #[serde(rename = "dailyRemainingSeconds")]
     pub daily_remaining_seconds: u64,
     #[serde(rename = "dailyOffers")]
     pub daily_offers: Vec<StoreOffer>,
+    #[serde(rename = "featuredBundle")]
+    pub featured_bundle: Option<FeaturedBundleData>,
     #[serde(rename = "nightMarket")]
     pub night_market: Option<NightMarketData>,
     pub accessories: Option<AccessoryStoreData>,
@@ -845,9 +865,47 @@ pub async fn fetch_account_store(
         })
     });
 
+    let featured_bundle = json["FeaturedBundle"]["Bundle"]
+        .as_object()
+        .and_then(|b| {
+            let bundle_id = b.get("DataAssetID")?.as_str()?.to_string();
+            let remaining_seconds = b
+                .get("DurationRemainingInSeconds")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let cost = b
+                .get("TotalDiscountedCost")
+                .and_then(|c| c.get(VP_CURRENCY_ID))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let mut items = Vec::new();
+            if let Some(arr) = b.get("Items").and_then(|v| v.as_array()) {
+                for it in arr {
+                    if let (Some(uuid), Some(type_id)) = (
+                        it["Item"]["ItemID"].as_str(),
+                        it["Item"]["ItemTypeID"].as_str(),
+                    ) {
+                        let item_cost = it["DiscountedPrice"].as_u64().unwrap_or(0);
+                        items.push(BundleItemOffer {
+                            uuid: uuid.to_string(),
+                            item_type_id: type_id.to_string(),
+                            cost: item_cost,
+                        });
+                    }
+                }
+            }
+            Some(FeaturedBundleData {
+                bundle_id,
+                remaining_seconds,
+                cost,
+                items,
+            })
+        });
+
     Ok(FetchedStoreData {
         daily_remaining_seconds,
         daily_offers,
+        featured_bundle,
         night_market,
         accessories,
     })
@@ -881,7 +939,297 @@ pub struct MatchHistoryEntry {
 pub async fn fetch_match_history(
     profile_id: Option<&str>,
     fallback_region: Option<&str>,
+    start_index: Option<u32>,
+    count: Option<u32>,
 ) -> Result<Vec<MatchHistoryEntry>, String> {
+    fetch_match_history_for_puuid(profile_id, fallback_region, None, start_index, count).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerLookupResult {
+    pub puuid: String,
+    #[serde(rename = "gameName")]
+    pub game_name: String,
+    #[serde(rename = "tagLine")]
+    pub tag_line: String,
+}
+
+pub async fn lookup_player_by_riot_id(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+    game_name: &str,
+    tag_line: &str,
+) -> Result<PlayerLookupResult, String> {
+    let gn = game_name.trim();
+    let tl = tag_line.trim().trim_start_matches('#');
+    if gn.is_empty() || tl.is_empty() {
+        return Err("Enter a full Riot ID in Name#Tag format.".to_string());
+    }
+
+    let (client, tokens, _headers, _glz_base, _pd_base) =
+        build_glz_context(profile_id, fallback_region).await?;
+
+    let enc_name = urlencoding::encode(gn);
+    let enc_tag = urlencoding::encode(tl);
+
+    // 1. Primary: Riot Account Aliases API using user's Riot access token
+    let alias_url = format!(
+        "https://api.account.riotgames.com/aliases/v1/aliases?gameName={}&tagLine={}",
+        enc_name, enc_tag
+    );
+    if let Ok(resp) = client
+        .get(&alias_url)
+        .header("Authorization", format!("Bearer {}", tokens.access_token))
+        .header("Accept", "application/json")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<Value>().await {
+                let entry = if let Some(arr) = json.as_array() {
+                    arr.first()
+                } else if json.get("puuid").is_some() {
+                    Some(&json)
+                } else {
+                    None
+                };
+                if let Some(item) = entry {
+                    if let Some(puuid) = item["puuid"].as_str().filter(|s| !s.is_empty()) {
+                        return Ok(PlayerLookupResult {
+                            puuid: puuid.to_string(),
+                            game_name: item["gameName"]
+                                .as_str()
+                                .unwrap_or(gn)
+                                .to_string(),
+                            tag_line: item["tagLine"]
+                                .as_str()
+                                .unwrap_or(tl)
+                                .to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: HenrikDev public account lookup
+    let henrik_url = format!(
+        "https://api.henrikdev.xyz/valorant/v1/account/{}/{}",
+        enc_name, enc_tag
+    );
+    if let Ok(resp) = client.get(&henrik_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<Value>().await {
+                if let Some(puuid) = json["data"]["puuid"].as_str().filter(|s| !s.is_empty()) {
+                    return Ok(PlayerLookupResult {
+                        puuid: puuid.to_string(),
+                        game_name: json["data"]["name"].as_str().unwrap_or(gn).to_string(),
+                        tag_line: json["data"]["tag"].as_str().unwrap_or(tl).to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "Could not find player {}#{}. Check the Riot ID and try again.",
+        gn, tl
+    ))
+}
+
+pub async fn fetch_player_scout(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+    target_puuid: &str,
+) -> Result<Vec<MatchHistoryEntry>, String> {
+    fetch_match_history_for_puuid(profile_id, fallback_region, Some(target_puuid), Some(0), Some(15)).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerSeasonRank {
+    #[serde(rename = "seasonId")]
+    pub season_id: String,
+    #[serde(rename = "seasonName")]
+    pub season_name: String,
+    #[serde(rename = "rankTier")]
+    pub rank_tier: u32,
+    #[serde(rename = "tierName")]
+    pub tier_name: String,
+    pub rr: u32,
+    pub wins: u32,
+    pub games: u32,
+    #[serde(rename = "isPeak")]
+    pub is_peak: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerRankProfile {
+    #[serde(rename = "currentTier")]
+    pub current_tier: u32,
+    #[serde(rename = "currentTierName")]
+    pub current_tier_name: String,
+    #[serde(rename = "currentRr")]
+    pub current_rr: u32,
+    #[serde(rename = "peakTier")]
+    pub peak_tier: u32,
+    #[serde(rename = "peakTierName")]
+    pub peak_tier_name: String,
+    #[serde(rename = "peakRr")]
+    pub peak_rr: u32,
+    #[serde(rename = "peakSeasonName")]
+    pub peak_season_name: String,
+    pub seasons: Vec<PlayerSeasonRank>,
+}
+
+fn tier_num_to_label(tier: u32) -> String {
+    match tier {
+        0..=2 => "Unranked".to_string(),
+        3..=5 => format!("Iron {}", tier - 2),
+        6..=8 => format!("Bronze {}", tier - 5),
+        9..=11 => format!("Silver {}", tier - 8),
+        12..=14 => format!("Gold {}", tier - 11),
+        15..=17 => format!("Platinum {}", tier - 14),
+        18..=20 => format!("Diamond {}", tier - 17),
+        21..=23 => format!("Ascendant {}", tier - 20),
+        24..=26 => format!("Immortal {}", tier - 23),
+        27 => "Radiant".to_string(),
+        _ => "Unranked".to_string(),
+    }
+}
+
+pub async fn fetch_player_rank_history(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+    target_puuid: &str,
+) -> Result<PlayerRankProfile, String> {
+    let (client, _tokens, headers, _glz_base, pd_base) =
+        build_glz_context(profile_id, fallback_region).await?;
+
+    let mmr_url = format!("{}/mmr/v1/players/{}", pd_base, target_puuid);
+    let mmr_json: Value = client
+        .get(&mmr_url)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch MMR: {}", e))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid MMR JSON: {}", e))?;
+
+    let mut season_meta = std::collections::HashMap::<String, (String, String)>::new();
+    if let Ok(s_resp) = client.get("https://valorant-api.com/v1/seasons").send().await {
+        if let Ok(s_json) = s_resp.json::<Value>().await {
+            if let Some(arr) = s_json["data"].as_array() {
+                let ep_names: std::collections::HashMap<String, String> = arr
+                    .iter()
+                    .filter(|s| s["type"].as_str() != Some("EAresSeasonType::Act"))
+                    .filter_map(|s| {
+                        Some((
+                            s["uuid"].as_str()?.to_string(),
+                            s["displayName"].as_str()?.to_string(),
+                        ))
+                    })
+                    .collect();
+                for s in arr {
+                    if let Some(uuid) = s["uuid"].as_str() {
+                        let act_name = s["displayName"].as_str().unwrap_or("Act").to_string();
+                        let ep_name = s["parentUuid"]
+                            .as_str()
+                            .and_then(|pu| ep_names.get(pu))
+                            .cloned();
+                        let full = match ep_name {
+                            Some(ep) if !ep.is_empty() => format!("{} • {}", ep, act_name),
+                            _ => act_name,
+                        };
+                        let start = s["startTime"].as_str().unwrap_or("").to_string();
+                        season_meta.insert(uuid.to_string(), (full, start));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut rows: Vec<(String, PlayerSeasonRank)> = Vec::new();
+    if let Some(seasonal) = mmr_json["QueueSkills"]["competitive"]["SeasonalInfoBySeasonID"].as_object() {
+        for (sid, info) in seasonal {
+            let tier = info["CompetitiveTier"].as_u64().unwrap_or(0) as u32;
+            let games = info["NumberOfGames"].as_u64().unwrap_or(0) as u32;
+            let wins = info["NumberOfWins"].as_u64().unwrap_or(0) as u32;
+            let rr = info["RankedRating"].as_u64().unwrap_or(0) as u32;
+            if tier < 3 {
+                continue;
+            }
+            let (sname, stime) = season_meta
+                .get(sid)
+                .cloned()
+                .unwrap_or_else(|| ("Competitive Act".to_string(), String::new()));
+            rows.push((
+                stime,
+                PlayerSeasonRank {
+                    season_id: sid.clone(),
+                    season_name: sname,
+                    rank_tier: tier,
+                    tier_name: tier_num_to_label(tier),
+                    rr,
+                    wins,
+                    games,
+                    is_peak: false,
+                },
+            ));
+        }
+    }
+
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut seasons: Vec<PlayerSeasonRank> = rows.into_iter().map(|(_, r)| r).collect();
+
+    let mut peak_idx: Option<usize> = None;
+    for (i, s) in seasons.iter().enumerate() {
+        match peak_idx {
+            None => peak_idx = Some(i),
+            Some(pi) => {
+                if (s.rank_tier, s.rr) > (seasons[pi].rank_tier, seasons[pi].rr) {
+                    peak_idx = Some(i);
+                }
+            }
+        }
+    }
+    if let Some(pi) = peak_idx {
+        seasons[pi].is_peak = true;
+    }
+
+    let latest_upd = &mmr_json["LatestCompetitiveUpdate"];
+    let current_tier = latest_upd["TierAfterUpdate"]
+        .as_u64()
+        .map(|v| v as u32)
+        .unwrap_or_else(|| seasons.first().map(|s| s.rank_tier).unwrap_or(0));
+    let current_rr = latest_upd["RankedRatingAfterUpdate"]
+        .as_u64()
+        .map(|v| v as u32)
+        .unwrap_or_else(|| seasons.first().map(|s| s.rr).unwrap_or(0));
+
+    let peak_s = peak_idx.and_then(|pi| seasons.get(pi));
+
+    Ok(PlayerRankProfile {
+        current_tier,
+        current_tier_name: tier_num_to_label(current_tier),
+        current_rr,
+        peak_tier: peak_s.map(|s| s.rank_tier).unwrap_or(0),
+        peak_tier_name: peak_s.map(|s| s.tier_name.clone()).unwrap_or_else(|| "Unranked".to_string()),
+        peak_rr: peak_s.map(|s| s.rr).unwrap_or(0),
+        peak_season_name: peak_s.map(|s| s.season_name.clone()).unwrap_or_default(),
+        seasons,
+    })
+}
+
+async fn fetch_match_history_for_puuid(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+    target_puuid: Option<&str>,
+    start_index: Option<u32>,
+    count: Option<u32>,
+) -> Result<Vec<MatchHistoryEntry>, String> {
+    let start = start_index.unwrap_or(0);
+    let end = start + count.unwrap_or(8);
     let tokens = match profile_id {
         Some(pid) => get_tokens_from_profile(pid).await?,
         None => get_tokens_from_lockfile().await?,
@@ -919,12 +1267,15 @@ pub async fn fetch_match_history(
     );
 
     let pd_base = format!("https://pd.{}.a.pvp.net", shard);
+    let subject_puuid = target_puuid.unwrap_or(&tokens.puuid);
 
     // 1. Fetch competitive updates to map MatchID -> RankedRatingEarned
     let mut rr_map = std::collections::HashMap::<String, i32>::new();
     let cu_url = format!(
-        "{}/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex=10&queue=competitive",
-        pd_base, tokens.puuid
+        "{}/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex={}&queue=competitive",
+        pd_base,
+        subject_puuid,
+        end.max(20)
     );
     if let Ok(cu_resp) = client.get(&cu_url).headers(headers.clone()).send().await {
         if let Ok(cu_json) = cu_resp.json::<Value>().await {
@@ -941,8 +1292,8 @@ pub async fn fetch_match_history(
 
     // 2. Fetch all-mode match history
     let hist_url = format!(
-        "{}/match-history/v1/history/{}?startIndex=0&endIndex=5",
-        pd_base, tokens.puuid
+        "{}/match-history/v1/history/{}?startIndex={}&endIndex={}",
+        pd_base, subject_puuid, start, end
     );
     let hist_resp = client
         .get(&hist_url)
@@ -962,7 +1313,7 @@ pub async fn fetch_match_history(
         .unwrap_or_default();
 
     let mut entries = Vec::new();
-    for m in matches_arr.into_iter().take(5) {
+    for m in matches_arr.into_iter().take(count.unwrap_or(8) as usize) {
         let match_id = match m["MatchID"].as_str() {
             Some(id) if !id.is_empty() => id.to_string(),
             _ => continue,
@@ -1002,7 +1353,7 @@ pub async fn fetch_match_history(
                 let mut my_team = String::new();
                 if let Some(players) = md_json["players"].as_array() {
                     for p in players {
-                        if p["subject"].as_str() == Some(tokens.puuid.as_str()) {
+                        if p["subject"].as_str() == Some(subject_puuid) {
                             agent_id = p["characterId"].as_str().map(|s| s.to_string());
                             my_team = p["teamId"].as_str().unwrap_or("").to_string();
                             kills = p["stats"]["kills"].as_u64().unwrap_or(0) as u32;
@@ -1045,4 +1396,1975 @@ pub async fn fetch_match_history(
     }
 
     Ok(entries)
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct LiveMatchPlayer {
+    pub puuid: String,
+    #[serde(rename = "riotId")]
+    pub riot_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: Option<String>,
+    #[serde(rename = "teamId")]
+    pub team_id: String,
+    pub level: u32,
+    pub incognito: bool,
+    #[serde(rename = "rankTier")]
+    pub rank_tier: String,
+    #[serde(rename = "rankDivision")]
+    pub rank_division: u32,
+    pub rr: u32,
+    #[serde(rename = "peakTier")]
+    pub peak_tier: Option<String>,
+    #[serde(rename = "peakDivision")]
+    pub peak_division: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct LiveMatchData {
+    #[serde(rename = "inMatch")]
+    pub in_match: bool,
+    pub phase: String,
+    #[serde(rename = "mapId")]
+    pub map_id: String,
+    #[serde(rename = "queueId")]
+    pub queue_id: String,
+    pub players: Vec<LiveMatchPlayer>,
+}
+
+pub async fn fetch_live_match(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+) -> Result<LiveMatchData, String> {
+    let tokens = match profile_id {
+        Some(pid) => get_tokens_from_profile(pid).await?,
+        None => get_tokens_from_lockfile().await?,
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let client_version = fetch_client_version(&client).await;
+    let (region, shard) = fetch_region_and_shard(
+        &client,
+        &tokens.access_token,
+        tokens.id_token.as_deref(),
+        &tokens.entitlements_token,
+        &tokens.puuid,
+        &client_version,
+        fallback_region,
+    )
+    .await;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {}", tokens.access_token)).map_err(|e| e.to_string())?,
+    );
+    headers.insert(
+        "X-Riot-Entitlements-JWT",
+        HeaderValue::from_str(&tokens.entitlements_token).map_err(|e| e.to_string())?,
+    );
+    headers.insert("X-Riot-ClientPlatform", HeaderValue::from_static(CLIENT_PLATFORM));
+    headers.insert(
+        "X-Riot-ClientVersion",
+        HeaderValue::from_str(&client_version).map_err(|e| e.to_string())?,
+    );
+
+    let glz_region = match region.to_lowercase().as_str() {
+        "latam" | "br" | "na" => "na",
+        "eu" => "eu",
+        "kr" => "kr",
+        _ => "ap",
+    };
+    let glz_base = format!("https://glz-{}-1.{}.a.pvp.net", glz_region, shard);
+    let pd_base = format!("https://pd.{}.a.pvp.net", shard);
+
+    let mut phase = "none".to_string();
+    let mut map_id = String::new();
+    let mut queue_id = String::new();
+    let mut raw_players: Vec<(String, Option<String>, String, u32, bool)> = Vec::new();
+
+    // 1. Check Core-Game (in-game)
+    if let Ok(resp) = client
+        .get(format!("{}/core-game/v1/players/{}", glz_base, tokens.puuid))
+        .headers(headers.clone())
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<Value>().await {
+                if let Some(match_id) = json["MatchID"].as_str() {
+                    if let Ok(m_resp) = client
+                        .get(format!("{}/core-game/v1/matches/{}", glz_base, match_id))
+                        .headers(headers.clone())
+                        .send()
+                        .await
+                    {
+                        if let Ok(m_json) = m_resp.json::<Value>().await {
+                            phase = "ingame".to_string();
+                            map_id = m_json["MapID"].as_str().unwrap_or("").to_string();
+                            queue_id = m_json["MatchmakingData"]["QueueID"]
+                                .as_str()
+                                .unwrap_or("unrated")
+                                .to_string();
+                            if let Some(arr) = m_json["Players"].as_array() {
+                                for p in arr {
+                                    let subj = p["Subject"].as_str().unwrap_or("").to_string();
+                                    let agent = p["CharacterID"].as_str().map(|s| s.to_string());
+                                    let team = p["TeamID"].as_str().unwrap_or("Blue").to_string();
+                                    let lvl = p["PlayerIdentity"]["AccountLevel"].as_u64().unwrap_or(1) as u32;
+                                    let incog = p["PlayerIdentity"]["Incognito"].as_bool().unwrap_or(false);
+                                    if !subj.is_empty() {
+                                        raw_players.push((subj, agent, team, lvl, incog));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Check Pregame (Agent Select) if not in-game
+    if phase == "none" {
+        if let Ok(resp) = client
+            .get(format!("{}/pregame/v1/players/{}", glz_base, tokens.puuid))
+            .headers(headers.clone())
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<Value>().await {
+                    if let Some(match_id) = json["MatchID"].as_str() {
+                        if let Ok(m_resp) = client
+                            .get(format!("{}/pregame/v1/matches/{}", glz_base, match_id))
+                            .headers(headers.clone())
+                            .send()
+                            .await
+                        {
+                            if let Ok(m_json) = m_resp.json::<Value>().await {
+                                phase = "pregame".to_string();
+                                map_id = m_json["MapID"].as_str().unwrap_or("").to_string();
+                                queue_id = m_json["QueueID"].as_str().unwrap_or("unrated").to_string();
+                                if let Some(arr) = m_json["AllyTeam"]["Players"].as_array() {
+                                    for p in arr {
+                                        let subj = p["Subject"].as_str().unwrap_or("").to_string();
+                                        let agent = p["CharacterID"].as_str().map(|s| s.to_string());
+                                        let lvl = p["PlayerIdentity"]["AccountLevel"].as_u64().unwrap_or(1) as u32;
+                                        let incog = p["PlayerIdentity"]["Incognito"].as_bool().unwrap_or(false);
+                                        if !subj.is_empty() {
+                                            raw_players.push((subj, agent, "Blue".to_string(), lvl, incog));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if phase == "none" {
+        return Ok(LiveMatchData {
+            in_match: false,
+            phase,
+            map_id,
+            queue_id,
+            players: Vec::new(),
+        });
+    }
+
+    // 3. Batch-resolve Riot IDs via name-service
+    let puuids: Vec<String> = raw_players.iter().map(|p| p.0.clone()).collect();
+    let mut name_map = std::collections::HashMap::<String, String>::new();
+    if let Ok(n_resp) = client
+        .put(format!("{}/name-service/v2/players", pd_base))
+        .headers(headers.clone())
+        .json(&puuids)
+        .send()
+        .await
+    {
+        if let Ok(arr) = n_resp.json::<Vec<Value>>().await {
+            for item in arr {
+                if let (Some(sub), Some(gn), Some(tl)) = (
+                    item["Subject"].as_str(),
+                    item["GameName"].as_str(),
+                    item["TagLine"].as_str(),
+                ) {
+                    name_map.insert(sub.to_string(), format!("{}#{}", gn, tl));
+                }
+            }
+        }
+    }
+
+    let mut handles = Vec::with_capacity(raw_players.len());
+    for (puuid, agent_id, team_id, level, incognito) in raw_players {
+        let riot_id = if incognito {
+            "Hidden".to_string()
+        } else {
+            name_map.get(&puuid).cloned().unwrap_or_else(|| "Player".to_string())
+        };
+        let c = client.clone();
+        let h = headers.clone();
+        let pd = pd_base.clone();
+        handles.push(tokio::spawn(async move {
+            let mut rank_tier = "Unranked".to_string();
+            let mut rank_division = 0u32;
+            let mut rr = 0u32;
+            let mut peak_tier = None;
+            let mut peak_division = None;
+
+            if let Ok(mmr_resp) = c
+                .get(format!("{}/mmr/v1/players/{}", pd, puuid))
+                .headers(h.clone())
+                .timeout(std::time::Duration::from_secs(5))
+                .send()
+                .await
+            {
+                if let Ok(mmr_json) = mmr_resp.json::<Value>().await {
+                    let mut best_tier_id = 0u32;
+                    let mut latest_tier_id = 0u32;
+                    let mut latest_rr = 0u32;
+
+                    if let Some(comp) = mmr_json["QueueSkills"]["competitive"]["SeasonalInfoBySeasonID"].as_object() {
+                        for (_sid, s_val) in comp {
+                            let tier = s_val["CompetitiveTier"].as_u64().unwrap_or(0) as u32;
+                            let r = s_val["RankedRating"].as_u64().unwrap_or(0) as u32;
+                            if tier > best_tier_id {
+                                best_tier_id = tier;
+                            }
+                            if tier > 0 {
+                                latest_tier_id = tier;
+                                latest_rr = r;
+                            }
+                        }
+                    }
+                    if let Some(lcu_tier) = mmr_json["LatestCompetitiveUpdate"]["TierAfterUpdate"].as_u64() {
+                        if lcu_tier > 0 {
+                            latest_tier_id = lcu_tier as u32;
+                            latest_rr = mmr_json["LatestCompetitiveUpdate"]["RankedRatingAfterUpdate"]
+                                .as_u64()
+                                .unwrap_or(latest_rr as u64) as u32;
+                        }
+                    }
+                    if latest_tier_id > 0 {
+                        let (t_name, t_div) = tier_id_to_rank(latest_tier_id);
+                        rank_tier = t_name;
+                        rank_division = t_div;
+                        rr = latest_rr;
+                    }
+                    if best_tier_id > 0 {
+                        let (p_name, p_div) = tier_id_to_rank(best_tier_id);
+                        peak_tier = Some(p_name);
+                        peak_division = Some(p_div);
+                    }
+                }
+            }
+
+            LiveMatchPlayer {
+                puuid,
+                riot_id,
+                agent_id,
+                team_id,
+                level,
+                incognito,
+                rank_tier,
+                rank_division,
+                rr,
+                peak_tier,
+                peak_division,
+            }
+        }));
+    }
+
+    let mut players = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(p) = h.await {
+            players.push(p);
+        }
+    }
+
+    Ok(LiveMatchData {
+        in_match: true,
+        phase,
+        map_id,
+        queue_id,
+        players,
+    })
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct LoadoutGun {
+    #[serde(rename = "gunId")]
+    pub gun_id: String,
+    #[serde(rename = "skinId")]
+    pub skin_id: String,
+    #[serde(rename = "chromaId")]
+    pub chroma_id: String,
+    #[serde(rename = "buddyId")]
+    pub buddy_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct FetchedLoadoutData {
+    #[serde(rename = "playerCardId")]
+    pub player_card_id: Option<String>,
+    #[serde(rename = "playerTitleId")]
+    pub player_title_id: Option<String>,
+    pub guns: Vec<LoadoutGun>,
+    #[serde(rename = "ownedSkinLevelIds")]
+    pub owned_skin_level_ids: Vec<String>,
+    #[serde(rename = "ownedChromaIds")]
+    pub owned_chroma_ids: Vec<String>,
+}
+
+pub async fn fetch_account_loadout(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+) -> Result<FetchedLoadoutData, String> {
+    let tokens = match profile_id {
+        Some(pid) => get_tokens_from_profile(pid).await?,
+        None => get_tokens_from_lockfile().await?,
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let client_version = fetch_client_version(&client).await;
+    let (_region, shard) = fetch_region_and_shard(
+        &client,
+        &tokens.access_token,
+        tokens.id_token.as_deref(),
+        &tokens.entitlements_token,
+        &tokens.puuid,
+        &client_version,
+        fallback_region,
+    )
+    .await;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {}", tokens.access_token)).map_err(|e| e.to_string())?,
+    );
+    headers.insert(
+        "X-Riot-Entitlements-JWT",
+        HeaderValue::from_str(&tokens.entitlements_token).map_err(|e| e.to_string())?,
+    );
+    headers.insert("X-Riot-ClientPlatform", HeaderValue::from_static(CLIENT_PLATFORM));
+    headers.insert(
+        "X-Riot-ClientVersion",
+        HeaderValue::from_str(&client_version).map_err(|e| e.to_string())?,
+    );
+
+    let pd_base = format!("https://pd.{}.a.pvp.net", shard);
+    let resp = client
+        .get(format!("{}/personalization/v3/players/{}/playerloadout", pd_base, tokens.puuid))
+        .headers(headers.clone())
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch loadout: {}", e))?;
+
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid loadout JSON: {}", e))?;
+
+    let mut owned_skin_level_ids = Vec::new();
+    if let Ok(ent_resp) = client
+        .get(format!(
+            "{}/store/v1/entitlements/{}/e7c63390-eda7-46e0-bb7a-a6abdacd2433",
+            pd_base, tokens.puuid
+        ))
+        .headers(headers.clone())
+        .send()
+        .await
+    {
+        if let Ok(ent_json) = ent_resp.json::<Value>().await {
+            if let Some(arr) = ent_json["Entitlements"].as_array() {
+                for item in arr {
+                    if let Some(id) = item["ItemID"].as_str() {
+                        owned_skin_level_ids.push(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut owned_chroma_ids = Vec::new();
+    if let Ok(ch_resp) = client
+        .get(format!(
+            "{}/store/v1/entitlements/{}/3ad1b2b2-acdb-4524-852f-954a76ddae0a",
+            pd_base, tokens.puuid
+        ))
+        .headers(headers)
+        .send()
+        .await
+    {
+        if let Ok(ch_json) = ch_resp.json::<Value>().await {
+            if let Some(arr) = ch_json["Entitlements"].as_array() {
+                for item in arr {
+                    if let Some(id) = item["ItemID"].as_str() {
+                        owned_chroma_ids.push(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let player_card_id = json["Identity"]["PlayerCardID"].as_str().map(|s| s.to_string());
+    let player_title_id = json["Identity"]["PlayerTitleID"].as_str().map(|s| s.to_string());
+    let mut guns = Vec::new();
+    if let Some(arr) = json["Guns"].as_array() {
+        for g in arr {
+            if let (Some(gun_id), Some(skin_id), Some(chroma_id)) = (
+                g["ID"].as_str(),
+                g["SkinID"].as_str(),
+                g["ChromaID"].as_str(),
+            ) {
+                guns.push(LoadoutGun {
+                    gun_id: gun_id.to_string(),
+                    skin_id: skin_id.to_string(),
+                    chroma_id: chroma_id.to_string(),
+                    buddy_id: g["CharmID"].as_str().map(|s| s.to_string()),
+                });
+            }
+        }
+    }
+
+    Ok(FetchedLoadoutData {
+        player_card_id,
+        player_title_id,
+        guns,
+        owned_skin_level_ids,
+        owned_chroma_ids,
+    })
+}
+
+pub async fn fetch_live_player_loadout(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+    target_puuid: &str,
+) -> Result<FetchedLoadoutData, String> {
+    let tokens = match profile_id {
+        Some(pid) => get_tokens_from_profile(pid).await?,
+        None => get_tokens_from_lockfile().await?,
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let client_version = fetch_client_version(&client).await;
+    let (region, shard) = fetch_region_and_shard(
+        &client,
+        &tokens.access_token,
+        tokens.id_token.as_deref(),
+        &tokens.entitlements_token,
+        &tokens.puuid,
+        &client_version,
+        fallback_region,
+    )
+    .await;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {}", tokens.access_token)).map_err(|e| e.to_string())?,
+    );
+    headers.insert(
+        "X-Riot-Entitlements-JWT",
+        HeaderValue::from_str(&tokens.entitlements_token).map_err(|e| e.to_string())?,
+    );
+    headers.insert("X-Riot-ClientPlatform", HeaderValue::from_static(CLIENT_PLATFORM));
+    headers.insert(
+        "X-Riot-ClientVersion",
+        HeaderValue::from_str(&client_version).map_err(|e| e.to_string())?,
+    );
+
+    let glz_region = match region.to_lowercase().as_str() {
+        "latam" | "br" | "na" => "na",
+        "eu" => "eu",
+        "kr" => "kr",
+        _ => "ap",
+    };
+    let glz_base = format!("https://glz-{}-1.{}.a.pvp.net", glz_region, shard);
+
+    let mut loadouts_url = None;
+    let mut player_card_id = None;
+    let mut player_title_id = None;
+
+    // Try core-game first
+    if let Ok(resp) = client
+        .get(format!("{}/core-game/v1/players/{}", glz_base, tokens.puuid))
+        .headers(headers.clone())
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<Value>().await {
+                if let Some(mid) = json["MatchID"].as_str() {
+                    loadouts_url = Some(format!("{}/core-game/v1/matches/{}/loadouts", glz_base, mid));
+                    if let Ok(m_resp) = client
+                        .get(format!("{}/core-game/v1/matches/{}", glz_base, mid))
+                        .headers(headers.clone())
+                        .send()
+                        .await
+                    {
+                        if let Ok(m_json) = m_resp.json::<Value>().await {
+                            if let Some(arr) = m_json["Players"].as_array() {
+                                if let Some(p) = arr.iter().find(|p| p["Subject"].as_str() == Some(target_puuid)) {
+                                    player_card_id = p["PlayerIdentity"]["PlayerCardID"].as_str().map(|s| s.to_string());
+                                    player_title_id = p["PlayerIdentity"]["PlayerTitleID"].as_str().map(|s| s.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback to pregame
+    if loadouts_url.is_none() {
+        if let Ok(resp) = client
+            .get(format!("{}/pregame/v1/players/{}", glz_base, tokens.puuid))
+            .headers(headers.clone())
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<Value>().await {
+                    if let Some(mid) = json["MatchID"].as_str() {
+                        loadouts_url = Some(format!("{}/pregame/v1/matches/{}/loadouts", glz_base, mid));
+                        if let Ok(m_resp) = client
+                            .get(format!("{}/pregame/v1/matches/{}", glz_base, mid))
+                            .headers(headers.clone())
+                            .send()
+                            .await
+                        {
+                            if let Ok(m_json) = m_resp.json::<Value>().await {
+                                if let Some(arr) = m_json["AllyTeam"]["Players"].as_array() {
+                                    if let Some(p) = arr.iter().find(|p| p["Subject"].as_str() == Some(target_puuid)) {
+                                        player_card_id = p["PlayerIdentity"]["PlayerCardID"].as_str().map(|s| s.to_string());
+                                        player_title_id = p["PlayerIdentity"]["PlayerTitleID"].as_str().map(|s| s.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let url = loadouts_url.ok_or_else(|| "Not currently in a live match".to_string())?;
+    let l_resp = client
+        .get(&url)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch live loadouts: {}", e))?;
+    let l_json: Value = l_resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid live loadouts JSON: {}", e))?;
+
+    let mut guns = Vec::new();
+    if let Some(arr) = l_json["Loadouts"].as_array() {
+        if let Some(entry) = arr.iter().find(|e| {
+            e["Subject"].as_str() == Some(target_puuid)
+                || e["Loadout"]["Subject"].as_str() == Some(target_puuid)
+        }) {
+            let items = if entry["Loadout"]["Items"].is_object() {
+                &entry["Loadout"]["Items"]
+            } else {
+                &entry["Items"]
+            };
+            if let Some(obj) = items.as_object() {
+                for (gun_id, item_val) in obj {
+                    let sockets = &item_val["Sockets"];
+                    let skin_id = sockets["bcef87d6-209b-46c6-8b19-fbe40bd95abc"]["Item"]["ID"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    let chroma_id = sockets["3ad1b2b2-acdb-4524-852f-954a76ddae0a"]["Item"]["ID"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    let buddy_id = sockets["77258665-71d1-4623-bc72-44db9bd5b3b3"]["Item"]["ID"]
+                        .as_str()
+                        .map(|s| s.to_string());
+                    if !skin_id.is_empty() {
+                        guns.push(LoadoutGun {
+                            gun_id: gun_id.clone(),
+                            skin_id,
+                            chroma_id,
+                            buddy_id,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(FetchedLoadoutData {
+        player_card_id,
+        player_title_id,
+        guns,
+        owned_skin_level_ids: Vec::new(),
+        owned_chroma_ids: Vec::new(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RiotFriend {
+    pub puuid: String,
+    pub pid: String,
+    #[serde(rename = "gameName")]
+    pub game_name: String,
+    #[serde(rename = "gameTag")]
+    pub game_tag: String,
+    pub note: String,
+    pub state: String, // "online" | "away" | "dnd" | "offline"
+    pub product: String,
+    #[serde(rename = "sessionState")]
+    pub session_state: String,
+    pub queue: String,
+    #[serde(rename = "matchMap")]
+    pub match_map: String,
+    #[serde(rename = "allyScore")]
+    pub ally_score: Option<u32>,
+    #[serde(rename = "enemyScore")]
+    pub enemy_score: Option<u32>,
+    #[serde(rename = "accountLevel")]
+    pub account_level: Option<u32>,
+    #[serde(rename = "competitiveTier")]
+    pub competitive_tier: Option<u32>,
+    #[serde(rename = "playerCardId")]
+    pub player_card_id: String,
+    #[serde(rename = "partySize")]
+    pub party_size: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RiotChatMessage {
+    pub id: String,
+    pub body: String,
+    pub from: String,
+    pub time: String,
+    pub incoming: bool,
+}
+
+async fn get_lockfile_client() -> Result<(reqwest::Client, String, String), String> {
+    let lockfile_path = get_lockfile_path()?;
+    if !lockfile_path.exists() {
+        return Err("Riot Client is not running. Open Riot Client / VALORANT to see live friends.".to_string());
+    }
+    let content = read_locked_file(&lockfile_path)?;
+    let parts: Vec<&str> = content.trim().split(':').collect();
+    if parts.len() < 4 {
+        return Err("Invalid lockfile format. Try restarting Riot Client.".to_string());
+    }
+    let port = parts[2].to_string();
+    let password = parts[3];
+    let auth_header = format!("Basic {}", BASE64.encode(format!("riot:{}", password)));
+
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    Ok((client, port, auth_header))
+}
+
+/// Fetch live Riot Client friends list + presence statuses from the local lockfile API
+pub async fn fetch_riot_friends() -> Result<Vec<RiotFriend>, String> {
+    let (client, port, auth_header) = get_lockfile_client().await?;
+
+    let friends_res: Value = client
+        .get(format!("https://127.0.0.1:{}/chat/v4/friends", port))
+        .header(AUTHORIZATION, &auth_header)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Riot Client friends API: {}", e))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid friends JSON: {}", e))?;
+
+    let presences_res: Value = client
+        .get(format!("https://127.0.0.1:{}/chat/v4/presences", port))
+        .header(AUTHORIZATION, &auth_header)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Riot Client presences API: {}", e))?
+        .json()
+        .await
+        .unwrap_or(Value::Null);
+
+    let mut presence_map: std::collections::HashMap<
+        String,
+        (
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<u32>,
+            Option<u32>,
+            Option<u32>,
+            String,
+            Option<u32>,
+            Option<u32>,
+        ),
+    > = std::collections::HashMap::new();
+
+    if let Some(presences) = presences_res["presences"].as_array() {
+        for p in presences {
+            let Some(puuid) = p["puuid"].as_str() else { continue };
+            let raw_state = p["state"].as_str().unwrap_or("offline");
+            let state = match raw_state {
+                "chat" | "online" | "dnd" | "away" => raw_state.to_string(),
+                _ => "offline".to_string(),
+            };
+            let product = p["product"].as_str().unwrap_or("").to_string();
+            let mut session_state = String::new();
+            let mut queue = String::new();
+            let mut match_map = String::new();
+            let mut ally_score = None;
+            let mut enemy_score = None;
+            let mut account_level = None;
+            let mut player_card_id = String::new();
+            let mut party_size = None;
+            let mut competitive_tier = None;
+
+            if let Some(priv_b64) = p["private"].as_str() {
+                if !priv_b64.is_empty() {
+                    use base64::Engine;
+                    let decoded_bytes = if priv_b64.trim_start().starts_with('{') {
+                        Some(priv_b64.as_bytes().to_vec())
+                    } else {
+                        BASE64
+                            .decode(priv_b64)
+                            .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(priv_b64.trim_end_matches('=')))
+                            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(priv_b64.trim_end_matches('=')))
+                            .ok()
+                    };
+                    if let Some(decoded) = decoded_bytes {
+                        if let Ok(priv_json) = serde_json::from_slice::<Value>(&decoded) {
+                            let mpd = &priv_json["matchPresenceData"];
+                            let ppd = &priv_json["playerPresenceData"];
+                            let pyd = &priv_json["partyPresenceData"];
+                            session_state = priv_json["sessionLoopState"]
+                                .as_str()
+                                .or_else(|| mpd["sessionLoopState"].as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            queue = priv_json["queueId"]
+                                .as_str()
+                                .or_else(|| mpd["queueId"].as_str())
+                                .or_else(|| pyd["queueId"].as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            match_map = priv_json["matchMap"]
+                                .as_str()
+                                .or_else(|| mpd["matchMap"].as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            ally_score = priv_json["partyOwnerMatchScoreAllyTeam"]
+                                .as_u64()
+                                .or_else(|| mpd["partyOwnerMatchScoreAllyTeam"].as_u64())
+                                .or_else(|| pyd["partyOwnerMatchScoreAllyTeam"].as_u64())
+                                .map(|v| v as u32);
+                            enemy_score = priv_json["partyOwnerMatchScoreEnemyTeam"]
+                                .as_u64()
+                                .or_else(|| mpd["partyOwnerMatchScoreEnemyTeam"].as_u64())
+                                .or_else(|| pyd["partyOwnerMatchScoreEnemyTeam"].as_u64())
+                                .map(|v| v as u32);
+                            account_level = priv_json["accountLevel"]
+                                .as_u64()
+                                .or_else(|| ppd["accountLevel"].as_u64())
+                                .map(|v| v as u32);
+                            player_card_id = priv_json["playerCardId"]
+                                .as_str()
+                                .or_else(|| ppd["playerCardId"].as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            party_size = priv_json["partySize"]
+                                .as_u64()
+                                .or_else(|| pyd["partySize"].as_u64())
+                                .map(|v| v as u32);
+                            competitive_tier = priv_json["competitiveTier"]
+                                .as_u64()
+                                .or_else(|| ppd["competitiveTier"].as_u64())
+                                .map(|v| v as u32);
+                        }
+                    }
+                }
+            }
+
+            let should_insert = match presence_map.get(puuid) {
+                None => true,
+                Some(existing) => {
+                    (product == "valorant" || !session_state.is_empty())
+                        && (existing.1 != "valorant" && existing.2.is_empty())
+                }
+            };
+            if should_insert {
+                presence_map.insert(
+                    puuid.to_string(),
+                    (
+                        state,
+                        product,
+                        session_state,
+                        queue,
+                        match_map,
+                        ally_score,
+                        enemy_score,
+                        account_level,
+                        player_card_id,
+                        party_size,
+                        competitive_tier,
+                    ),
+                );
+            }
+        }
+    }
+
+    let mut list = Vec::new();
+    if let Some(friends) = friends_res["friends"].as_array() {
+        for f in friends {
+            let puuid = f["puuid"].as_str().unwrap_or("").to_string();
+            let pid = f["pid"].as_str().unwrap_or("").to_string();
+            let game_name = f["game_name"]
+                .as_str()
+                .or_else(|| f["name"].as_str())
+                .unwrap_or("Unknown")
+                .to_string();
+            let game_tag = f["game_tag"].as_str().unwrap_or("").to_string();
+            let note = f["note"].as_str().unwrap_or("").to_string();
+
+            let (
+                state,
+                product,
+                session_state,
+                queue,
+                match_map,
+                ally_score,
+                enemy_score,
+                account_level,
+                player_card_id,
+                party_size,
+                competitive_tier,
+            ) = presence_map.get(&puuid).cloned().unwrap_or_else(|| {
+                (
+                    "offline".to_string(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    None,
+                    None,
+                    None,
+                    String::new(),
+                    None,
+                    None,
+                )
+            });
+
+            list.push(RiotFriend {
+                puuid,
+                pid,
+                game_name,
+                game_tag,
+                note,
+                state,
+                product,
+                session_state,
+                queue,
+                match_map,
+                ally_score,
+                enemy_score,
+                account_level,
+                player_card_id,
+                party_size,
+                competitive_tier,
+            });
+        }
+    }
+
+    // Sort: online/dnd/away first, then offline alphabetically
+    list.sort_by(|a, b| {
+        let rank = |s: &str| match s {
+            "chat" | "online" => 0,
+            "dnd" => 1,
+            "away" => 2,
+            "mobile" => 3,
+            _ => 4,
+        };
+        rank(&a.state)
+            .cmp(&rank(&b.state))
+            .then_with(|| a.game_name.to_lowercase().cmp(&b.game_name.to_lowercase()))
+    });
+
+    Ok(list)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RiotFriendRequest {
+    pub puuid: String,
+    pub pid: String,
+    #[serde(rename = "gameName")]
+    pub game_name: String,
+    #[serde(rename = "gameTag")]
+    pub game_tag: String,
+    pub subscription: String, // "pending_in" | "pending_out"
+}
+
+pub async fn fetch_friend_requests() -> Result<Vec<RiotFriendRequest>, String> {
+    let (client, port, auth_header) = get_lockfile_client().await?;
+    let json: Value = client
+        .get(format!("https://127.0.0.1:{}/chat/v4/friendrequests", port))
+        .header(AUTHORIZATION, &auth_header)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch friend requests: {}", e))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid friend requests JSON: {}", e))?;
+
+    let mut out = Vec::new();
+    if let Some(arr) = json["requests"].as_array() {
+        for r in arr {
+            let sub = r["subscription"].as_str().unwrap_or("pending_in").to_string();
+            if sub != "pending_in" {
+                continue;
+            }
+            let puuid = r["puuid"].as_str().unwrap_or("").to_string();
+            let pid = r["pid"].as_str().unwrap_or("").to_string();
+            let game_name = r["game_name"].as_str().or_else(|| r["name"].as_str()).unwrap_or("Unknown").to_string();
+            let game_tag = r["game_tag"].as_str().unwrap_or("").to_string();
+            if !puuid.is_empty() {
+                out.push(RiotFriendRequest {
+                    puuid,
+                    pid,
+                    game_name,
+                    game_tag,
+                    subscription: sub,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub async fn respond_friend_request(
+    puuid: &str,
+    game_name: &str,
+    game_tag: &str,
+    accept: bool,
+) -> Result<(), String> {
+    let (client, port, auth_header) = get_lockfile_client().await?;
+    if accept {
+        let body = serde_json::json!({
+            "puuid": puuid,
+            "game_name": game_name,
+            "game_tag": game_tag
+        });
+        client
+            .post(format!("https://127.0.0.1:{}/chat/v4/friends", port))
+            .header(AUTHORIZATION, &auth_header)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to accept friend request: {}", e))?;
+    } else {
+        let body = serde_json::json!({ "puuid": puuid });
+        client
+            .delete(format!("https://127.0.0.1:{}/chat/v4/friendrequests", port))
+            .header(AUTHORIZATION, &auth_header)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to decline friend request: {}", e))?;
+    }
+    Ok(())
+}
+
+/// Fetch direct chat history with a friend via local Riot Client
+pub async fn fetch_friend_messages(pid: &str) -> Result<Vec<RiotChatMessage>, String> {
+    let (client, port, auth_header) = get_lockfile_client().await?;
+    let url = format!("https://127.0.0.1:{}/chat/v6/messages?cid={}", port, pid);
+
+    let json: Value = client
+        .get(&url)
+        .header(AUTHORIZATION, &auth_header)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch chat messages: {}", e))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid chat JSON: {}", e))?;
+
+    let mut msgs = Vec::new();
+    if let Some(arr) = json["messages"].as_array() {
+        for m in arr {
+            let from = m["mid"].as_str().unwrap_or("").to_string();
+            let pid_from = m["pid"].as_str().unwrap_or("");
+            msgs.push(RiotChatMessage {
+                id: m["id"].as_str().unwrap_or(&from).to_string(),
+                body: m["body"].as_str().unwrap_or("").to_string(),
+                from: pid_from.to_string(),
+                time: m["time"].as_str().unwrap_or("").to_string(),
+                incoming: pid_from == pid,
+            });
+        }
+    }
+    Ok(msgs)
+}
+
+/// Send a direct chat message to a friend via local Riot Client
+pub async fn send_friend_message(pid: &str, message: &str) -> Result<(), String> {
+    let (client, port, auth_header) = get_lockfile_client().await?;
+    let res = client
+        .post(format!("https://127.0.0.1:{}/chat/v6/messages", port))
+        .header(AUTHORIZATION, &auth_header)
+        .json(&serde_json::json!({
+            "cid": pid,
+            "message": message,
+            "type": "chat"
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to send message: {}", e))?;
+
+    if !res.status().is_success() {
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        return Err(format!("Riot chat error ({}): {}", status, text));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartyMember {
+    pub puuid: String,
+    #[serde(rename = "riotId")]
+    pub riot_id: String,
+    #[serde(rename = "playerCardId")]
+    pub player_card_id: String,
+    pub level: u32,
+    #[serde(rename = "isReady")]
+    pub is_ready: bool,
+    #[serde(rename = "isLeader")]
+    pub is_leader: bool,
+    #[serde(rename = "rankTier")]
+    pub rank_tier: String,
+    #[serde(rename = "rankDivision")]
+    pub rank_division: u32,
+    #[serde(rename = "pingMs")]
+    pub ping_ms: Option<u32>,
+    pub incognito: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PartyData {
+    #[serde(rename = "inParty")]
+    pub in_party: bool,
+    #[serde(rename = "partyId")]
+    pub party_id: String,
+    pub state: String, // "DEFAULT" | "MATCHMAKING" | etc.
+    #[serde(rename = "queueId")]
+    pub queue_id: String,
+    pub accessibility: String, // "OPEN" | "CLOSED"
+    #[serde(rename = "inviteCode")]
+    pub invite_code: String,
+    #[serde(rename = "isLeader")]
+    pub is_leader: bool,
+    #[serde(rename = "selfPuuid")]
+    pub self_puuid: String,
+    pub members: Vec<PartyMember>,
+}
+
+async fn build_glz_context(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+) -> Result<(reqwest::Client, RiotTokens, HeaderMap, String, String), String> {
+    let tokens = match profile_id {
+        Some(pid) => get_tokens_from_profile(pid).await?,
+        None => get_tokens_from_lockfile().await?,
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let client_version = fetch_client_version(&client).await;
+    let (region, shard) = fetch_region_and_shard(
+        &client,
+        &tokens.access_token,
+        tokens.id_token.as_deref(),
+        &tokens.entitlements_token,
+        &tokens.puuid,
+        &client_version,
+        fallback_region,
+    )
+    .await;
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {}", tokens.access_token)).map_err(|e| e.to_string())?,
+    );
+    headers.insert(
+        "X-Riot-Entitlements-JWT",
+        HeaderValue::from_str(&tokens.entitlements_token).map_err(|e| e.to_string())?,
+    );
+    headers.insert("X-Riot-ClientPlatform", HeaderValue::from_static(CLIENT_PLATFORM));
+    headers.insert(
+        "X-Riot-ClientVersion",
+        HeaderValue::from_str(&client_version).map_err(|e| e.to_string())?,
+    );
+
+    let glz_region = match region.to_lowercase().as_str() {
+        "latam" | "br" | "na" => "na",
+        "eu" => "eu",
+        "kr" => "kr",
+        _ => "ap",
+    };
+    let glz_base = format!("https://glz-{}-1.{}.a.pvp.net", glz_region, shard);
+    let pd_base = format!("https://pd.{}.a.pvp.net", shard);
+    Ok((client, tokens, headers, glz_base, pd_base))
+}
+
+/// Fetch live Lobby & Party info (party members, ready state, queue, accessibility, pings)
+pub async fn fetch_party_lobby(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+) -> Result<PartyData, String> {
+    let (client, tokens, headers, glz_base, pd_base) =
+        build_glz_context(profile_id, fallback_region).await?;
+
+    let player_resp = client
+        .get(format!("{}/parties/v1/players/{}", glz_base, tokens.puuid))
+        .headers(headers.clone())
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach party API: {}", e))?;
+
+    if !player_resp.status().is_success() {
+        return Ok(PartyData {
+            in_party: false,
+            party_id: String::new(),
+            state: "OFFLINE".to_string(),
+            queue_id: String::new(),
+            accessibility: "CLOSED".to_string(),
+            invite_code: String::new(),
+            is_leader: false,
+            self_puuid: tokens.puuid,
+            members: Vec::new(),
+        });
+    }
+
+    let player_json: Value = player_resp.json().await.unwrap_or(Value::Null);
+    let party_id = player_json["CurrentPartyID"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+
+    if party_id.is_empty() {
+        return Ok(PartyData {
+            in_party: false,
+            party_id: String::new(),
+            state: "OFFLINE".to_string(),
+            queue_id: String::new(),
+            accessibility: "CLOSED".to_string(),
+            invite_code: String::new(),
+            is_leader: false,
+            self_puuid: tokens.puuid,
+            members: Vec::new(),
+        });
+    }
+
+    let party_resp = client
+        .get(format!("{}/parties/v1/parties/{}", glz_base, party_id))
+        .headers(headers.clone())
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch party details: {}", e))?;
+
+    if !party_resp.status().is_success() {
+        return Ok(PartyData {
+            in_party: false,
+            party_id: String::new(),
+            state: "OFFLINE".to_string(),
+            queue_id: String::new(),
+            accessibility: "CLOSED".to_string(),
+            invite_code: String::new(),
+            is_leader: false,
+            self_puuid: tokens.puuid,
+            members: Vec::new(),
+        });
+    }
+
+    let party_json: Value = party_resp.json().await.unwrap_or(Value::Null);
+    let state = party_json["State"].as_str().unwrap_or("DEFAULT").to_string();
+    let accessibility = party_json["Accessibility"]
+        .as_str()
+        .unwrap_or("CLOSED")
+        .to_string();
+    let invite_code = party_json["InviteCode"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let queue_id = party_json["MatchmakingData"]["QueueID"]
+        .as_str()
+        .unwrap_or("unrated")
+        .to_string();
+
+    let raw_members = party_json["Members"].as_array().cloned().unwrap_or_default();
+    let puuids: Vec<String> = raw_members
+        .iter()
+        .filter_map(|m| m["Subject"].as_str().map(|s| s.to_string()))
+        .collect();
+
+    let mut name_map = std::collections::HashMap::new();
+    if !puuids.is_empty() {
+        if let Ok(ns_resp) = client
+            .put(format!("{}/name-service/v2/players", pd_base))
+            .headers(headers.clone())
+            .json(&puuids)
+            .send()
+            .await
+        {
+            if let Ok(ns_arr) = ns_resp.json::<Vec<Value>>().await {
+                for item in ns_arr {
+                    if let (Some(sub), Some(gn), Some(tl)) = (
+                        item["Subject"].as_str(),
+                        item["GameName"].as_str(),
+                        item["TagLine"].as_str(),
+                    ) {
+                        name_map.insert(sub.to_string(), format!("{}#{}", gn, tl));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut is_self_leader = false;
+    let mut members = Vec::with_capacity(raw_members.len());
+
+    for m in raw_members {
+        let puuid = m["Subject"].as_str().unwrap_or("").to_string();
+        let is_leader = m["IsModerator"].as_bool().unwrap_or(false);
+        if puuid == tokens.puuid {
+            is_self_leader = is_leader;
+        }
+        let is_ready = m["IsReady"].as_bool().unwrap_or(false);
+        let identity = &m["PlayerIdentity"];
+        let player_card_id = identity["PlayerCardID"].as_str().unwrap_or("").to_string();
+        let level = identity["AccountLevel"].as_u64().unwrap_or(0) as u32;
+        let incognito = identity["Incognito"].as_bool().unwrap_or(false);
+        let tier_id = m["CompetitiveTier"].as_u64().unwrap_or(0) as u32;
+        let (rank_tier, rank_division) = tier_id_to_rank(tier_id);
+
+        let ping_ms = m["Pings"]
+            .as_array()
+            .and_then(|arr| arr.iter().filter_map(|p| p["Ping"].as_u64()).min())
+            .map(|v| v as u32);
+
+        let riot_id = name_map
+            .get(&puuid)
+            .cloned()
+            .unwrap_or_else(|| "Player".to_string());
+
+        members.push(PartyMember {
+            puuid,
+            riot_id,
+            player_card_id,
+            level,
+            is_ready,
+            is_leader,
+            rank_tier,
+            rank_division,
+            ping_ms,
+            incognito,
+        });
+    }
+
+    Ok(PartyData {
+        in_party: true,
+        party_id,
+        state,
+        queue_id,
+        accessibility,
+        invite_code,
+        is_leader: is_self_leader,
+        self_puuid: tokens.puuid,
+        members,
+    })
+}
+
+/// Perform party actions: queue, accessibility, start_queue, leave_queue, ready, invite, join_code
+pub async fn party_action(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+    action: &str,
+    value: Option<&str>,
+) -> Result<(), String> {
+    let (client, tokens, headers, glz_base, _) =
+        build_glz_context(profile_id, fallback_region).await?;
+
+    let p_json: Value = client
+        .get(format!("{}/parties/v1/players/{}", glz_base, tokens.puuid))
+        .headers(headers.clone())
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let party_id = p_json["CurrentPartyID"]
+        .as_str()
+        .ok_or_else(|| "Not currently in a VALORANT party.".to_string())?;
+
+    let val = value.unwrap_or("");
+    let resp = match action {
+        "queue" => {
+            client
+                .post(format!("{}/parties/v1/parties/{}/queue", glz_base, party_id))
+                .headers(headers)
+                .json(&serde_json::json!({ "queueID": val }))
+                .send()
+                .await
+        }
+        "accessibility" => {
+            client
+                .post(format!("{}/parties/v1/parties/{}/accessibility", glz_base, party_id))
+                .headers(headers)
+                .json(&serde_json::json!({ "accessibility": val }))
+                .send()
+                .await
+        }
+        "start_queue" => {
+            client
+                .post(format!("{}/parties/v1/parties/{}/matchmaking/start", glz_base, party_id))
+                .headers(headers)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+        }
+        "leave_queue" => {
+            client
+                .post(format!("{}/parties/v1/parties/{}/matchmaking/leave", glz_base, party_id))
+                .headers(headers)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+        }
+        "ready" => {
+            client
+                .post(format!(
+                    "{}/parties/v1/parties/{}/members/{}/setReady",
+                    glz_base, party_id, tokens.puuid
+                ))
+                .headers(headers)
+                .json(&serde_json::json!({ "ready": val == "true" }))
+                .send()
+                .await
+        }
+        "invite" => {
+            let parts: Vec<&str> = val.splitn(2, '#').collect();
+            if parts.len() != 2 {
+                return Err("Use Name#Tag format to invite.".to_string());
+            }
+            let enc_name = urlencoding::encode(parts[0].trim());
+            let enc_tag = urlencoding::encode(parts[1].trim());
+            client
+                .post(format!(
+                    "{}/parties/v1/parties/{}/invites/name/{}/tag/{}",
+                    glz_base, party_id, enc_name, enc_tag
+                ))
+                .headers(headers)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+        }
+        "join_code" => {
+            let enc_code = urlencoding::encode(val.trim());
+            client
+                .post(format!(
+                    "{}/parties/v1/players/joinbycode/{}",
+                    glz_base,
+                    enc_code
+                ))
+                .headers(headers)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+        }
+        "generate_code" => {
+            client
+                .post(format!("{}/parties/v1/parties/{}/invitecode", glz_base, party_id))
+                .headers(headers)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+        }
+        "disable_code" => {
+            client
+                .delete(format!("{}/parties/v1/parties/{}/invitecode", glz_base, party_id))
+                .headers(headers)
+                .send()
+                .await
+        }
+        _ => return Err(format!("Unknown party action: {}", action)),
+    }
+    .map_err(|e| format!("Party request failed: {}", e))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("Riot party error ({}): {}", status, body));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LeaderboardPlayer {
+    pub rank: u32,
+    #[serde(rename = "gameName")]
+    pub game_name: String,
+    #[serde(rename = "tagLine")]
+    pub tag_line: String,
+    pub rr: u32,
+    pub wins: u32,
+    pub anonymized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LeaderboardData {
+    #[serde(rename = "totalPlayers")]
+    pub total_players: u32,
+    #[serde(rename = "radiantThreshold")]
+    pub radiant_threshold: u32,
+    pub players: Vec<LeaderboardPlayer>,
+}
+
+/// Fetch regional Radiant/Immortal leaderboard from Riot PD API
+pub async fn fetch_leaderboard(
+    profile_id: Option<&str>,
+    region: &str,
+    start_index: u32,
+    size: u32,
+) -> Result<LeaderboardData, String> {
+    let (_client, _tokens, headers, _glz_base, _pd_base) =
+        build_glz_context(profile_id, Some(region)).await?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let affinity = region.to_lowercase();
+    let lb_shard = match affinity.as_str() {
+        "eu" => "eu",
+        "kr" => "kr",
+        "ap" => "ap",
+        _ => "na", // na, br, latam use pd.na.a.pvp.net
+    };
+    let lb_pd_base = format!("https://pd.{}.a.pvp.net", lb_shard);
+    let shared_base = format!("https://shared.{}.a.pvp.net", lb_shard);
+
+    // 1) Try Riot's live content-service for the exact active Act UUID
+    let mut candidate_seasons: Vec<String> = Vec::new();
+    if let Ok(c_resp) = client
+        .get(format!("{}/content-service/v3/content", shared_base))
+        .headers(headers.clone())
+        .send()
+        .await
+    {
+        if let Ok(c_json) = c_resp.json::<Value>().await {
+            if let Some(seasons) = c_json["Seasons"].as_array() {
+                for s in seasons {
+                    if s["Type"].as_str() == Some("act") && s["IsActive"].as_bool() == Some(true) {
+                        if let Some(id) = s["ID"].as_str() {
+                            candidate_seasons.push(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) Fallback: recent Acts from valorant-api.com/v1/seasons (take 15 to skip future 2027+ placeholders)
+    if let Ok(s_resp) = client
+        .get("https://valorant-api.com/v1/seasons")
+        .send()
+        .await
+    {
+        if let Ok(s_json) = s_resp.json::<Value>().await {
+            if let Some(arr) = s_json["data"].as_array() {
+                let mut acts: Vec<(String, String)> = arr
+                    .iter()
+                    .filter(|s| s["type"].as_str() == Some("EAresSeasonType::Act"))
+                    .filter_map(|s| {
+                        Some((
+                            s["startTime"].as_str()?.to_string(),
+                            s["uuid"].as_str()?.to_string(),
+                        ))
+                    })
+                    .collect();
+                acts.sort_by(|a, b| b.0.cmp(&a.0));
+                for (_, uuid) in acts.into_iter().take(15) {
+                    if !candidate_seasons.contains(&uuid) {
+                        candidate_seasons.push(uuid);
+                    }
+                }
+            }
+        }
+    }
+    if candidate_seasons.is_empty() {
+        candidate_seasons.push("d816f426-48ea-f052-117f-9697a155b319".to_string());
+    }
+
+    let mut json = Value::Null;
+    for season_id in &candidate_seasons {
+        let url = format!(
+            "{}/mmr/v1/leaderboards/affinity/{}/queue/competitive/season/{}?startIndex={}&size={}",
+            lb_pd_base, affinity, season_id, start_index, size
+        );
+        if let Ok(resp) = client.get(&url).headers(headers.clone()).send().await {
+            if let Ok(val) = resp.json::<Value>().await {
+                if val["Players"].as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+                    json = val;
+                    break;
+                }
+                if json.is_null() {
+                    json = val;
+                }
+            }
+        }
+    }
+    if json.is_null() {
+        return Err("Failed to fetch leaderboard from Riot PD".to_string());
+    }
+
+    let total_players = json["totalPlayers"].as_u64().unwrap_or(15000) as u32;
+    let radiant_threshold = json["tierDetails"]["27"]["rankedRatingThreshold"]
+        .as_u64()
+        .unwrap_or(300) as u32;
+
+    let mut players = Vec::new();
+    if let Some(arr) = json["Players"].as_array() {
+        for p in arr {
+            let rank = p["leaderboardRank"].as_u64().unwrap_or(0) as u32;
+            let anonymized = p["IsAnonymized"].as_bool().unwrap_or(false);
+            let game_name = if anonymized {
+                "Anon".to_string()
+            } else {
+                p["gameName"].as_str().unwrap_or("Anon").to_string()
+            };
+            let tag_line = if anonymized {
+                String::new()
+            } else {
+                p["tagLine"].as_str().unwrap_or("").to_string()
+            };
+            let rr = p["rankedRating"].as_u64().unwrap_or(0) as u32;
+            let wins = p["numberOfWins"].as_u64().unwrap_or(0) as u32;
+            players.push(LeaderboardPlayer {
+                rank,
+                game_name,
+                tag_line,
+                rr,
+                wins,
+                anonymized,
+            });
+        }
+    }
+
+    Ok(LeaderboardData {
+        total_players,
+        radiant_threshold,
+        players,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchDetailPlayer {
+    pub puuid: String,
+    #[serde(rename = "riotId")]
+    pub riot_id: String,
+    #[serde(rename = "agentId")]
+    pub agent_id: String,
+    #[serde(rename = "teamId")]
+    pub team_id: String,
+    #[serde(rename = "partyId")]
+    pub party_id: String,
+    pub kills: u32,
+    pub deaths: u32,
+    pub assists: u32,
+    pub score: u32,
+    #[serde(rename = "rankTier")]
+    pub rank_tier: u32,
+    pub level: u32,
+    #[serde(rename = "roundsPlayed")]
+    pub rounds_played: u32,
+    pub acs: u32,
+    pub adr: f32,
+    #[serde(rename = "hsPct")]
+    pub hs_pct: u32,
+    #[serde(rename = "kastPct")]
+    pub kast_pct: u32,
+    pub fk: u32,
+    pub fd: u32,
+    #[serde(rename = "totalDamage")]
+    pub total_damage: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchRoundKill {
+    #[serde(rename = "timeMs")]
+    pub time_ms: u64,
+    #[serde(rename = "killerPuuid")]
+    pub killer_puuid: String,
+    #[serde(rename = "victimPuuid")]
+    pub victim_puuid: String,
+    #[serde(rename = "weaponId")]
+    pub weapon_id: String,
+    #[serde(rename = "killerX")]
+    pub killer_x: f32,
+    #[serde(rename = "killerY")]
+    pub killer_y: f32,
+    #[serde(rename = "victimX")]
+    pub victim_x: f32,
+    #[serde(rename = "victimY")]
+    pub victim_y: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchRoundEconomy {
+    pub puuid: String,
+    #[serde(rename = "weaponId")]
+    pub weapon_id: String,
+    #[serde(rename = "loadoutValue")]
+    pub loadout_value: u32,
+    pub remaining: u32,
+    pub spent: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchRoundData {
+    #[serde(rename = "roundNum")]
+    pub round_num: u32,
+    #[serde(rename = "roundResult")]
+    pub round_result: String,
+    #[serde(rename = "winningTeam")]
+    pub winning_team: String,
+    pub kills: Vec<MatchRoundKill>,
+    pub economies: Vec<MatchRoundEconomy>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchDetailsData {
+    #[serde(rename = "matchId")]
+    pub match_id: String,
+    #[serde(rename = "gameLengthMillis")]
+    pub game_length_millis: u64,
+    pub players: Vec<MatchDetailPlayer>,
+    pub rounds: Vec<MatchRoundData>,
+}
+
+/// Fetch full 10-player scoreboard for a completed match
+pub async fn fetch_match_details(
+    profile_id: Option<&str>,
+    match_id: &str,
+    fallback_region: Option<&str>,
+) -> Result<MatchDetailsData, String> {
+    let (client, _tokens, headers, _glz_base, pd_base) =
+        build_glz_context(profile_id, fallback_region).await?;
+
+    let json: Value = client
+        .get(format!("{}/match-details/v1/matches/{}", pd_base, match_id))
+        .headers(headers.clone())
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch match details: {}", e))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid match details JSON: {}", e))?;
+
+    let mut name_map = std::collections::HashMap::<String, String>::new();
+    if let Some(arr) = json["players"].as_array() {
+        let puuids: Vec<&str> = arr.iter().filter_map(|p| p["subject"].as_str()).collect();
+        if !puuids.is_empty() {
+            if let Ok(ns_resp) = client
+                .put(format!("{}/name-service/v2/players", pd_base))
+                .headers(headers)
+                .json(&puuids)
+                .send()
+                .await
+            {
+                if let Ok(ns_arr) = ns_resp.json::<Vec<Value>>().await {
+                    for item in ns_arr {
+                        if let (Some(sub), Some(gn), Some(tl)) = (
+                            item["Subject"].as_str(),
+                            item["GameName"].as_str(),
+                            item["TagLine"].as_str(),
+                        ) {
+                            if !gn.is_empty() {
+                                let full = if tl.is_empty() {
+                                    gn.to_string()
+                                } else {
+                                    format!("{}#{}", gn, tl)
+                                };
+                                name_map.insert(sub.to_string(), full);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut dmg_map = std::collections::HashMap::<String, u32>::new();
+    let mut hs_map = std::collections::HashMap::<String, (u32, u32)>::new();
+    let mut fk_map = std::collections::HashMap::<String, u32>::new();
+    let mut fd_map = std::collections::HashMap::<String, u32>::new();
+    let mut kast_map = std::collections::HashMap::<String, u32>::new();
+    let mut rounds = Vec::new();
+
+    if let Some(round_arr) = json["roundResults"].as_array() {
+        for r in round_arr {
+            let round_num = r["roundNum"].as_u64().unwrap_or(0) as u32 + 1;
+            let round_result = r["roundResult"].as_str().unwrap_or("Round").to_string();
+            let winning_team = r["winningTeam"].as_str().unwrap_or("").to_string();
+            let mut round_kills = Vec::new();
+            let mut round_economies = Vec::new();
+            let mut round_assistants = std::collections::HashSet::<String>::new();
+            let mut round_killers = std::collections::HashSet::<String>::new();
+            let mut round_victims = std::collections::HashSet::<String>::new();
+            let mut round_participants = Vec::<String>::new();
+
+            if let Some(pstats) = r["playerStats"].as_array() {
+                for ps in pstats {
+                    let sub = ps["subject"].as_str().unwrap_or("").to_string();
+                    if !sub.is_empty() {
+                        round_participants.push(sub.clone());
+                    }
+                    if let Some(dmgs) = ps["damage"].as_array() {
+                        for d in dmgs {
+                            let val = d["damage"].as_u64().unwrap_or(0) as u32;
+                            *dmg_map.entry(sub.clone()).or_insert(0) += val;
+                            let hs = d["headshots"].as_u64().unwrap_or(0) as u32;
+                            let bs = d["bodyshots"].as_u64().unwrap_or(0) as u32;
+                            let ls = d["legshots"].as_u64().unwrap_or(0) as u32;
+                            let entry = hs_map.entry(sub.clone()).or_insert((0, 0));
+                            entry.0 += hs;
+                            entry.1 += hs + bs + ls;
+                        }
+                    }
+                    if let Some(econ) = ps["economy"].as_object() {
+                        round_economies.push(MatchRoundEconomy {
+                            puuid: sub.clone(),
+                            weapon_id: econ.get("weapon").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            loadout_value: econ.get("loadoutValue").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                            remaining: econ.get("remaining").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                            spent: econ.get("spent").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                        });
+                    }
+                    if let Some(kills_arr) = ps["kills"].as_array() {
+                        for k in kills_arr {
+                            let killer = k["killer"].as_str().unwrap_or("").to_string();
+                            let victim = k["victim"].as_str().unwrap_or("").to_string();
+                            let time_ms = k["roundTime"]
+                                .as_u64()
+                                .or_else(|| k["timeSinceRoundStartMillis"].as_u64())
+                                .unwrap_or(0);
+                            let weapon_id = k["finishingDamage"]["damageItem"].as_str().unwrap_or("").to_string();
+                            let vx = k["victimLocation"]["x"].as_f64().unwrap_or(0.0) as f32;
+                            let vy = k["victimLocation"]["y"].as_f64().unwrap_or(0.0) as f32;
+                            let mut kx = 0.0_f32;
+                            let mut ky = 0.0_f32;
+                            if let Some(plocs) = k["playerLocations"].as_array() {
+                                if let Some(kloc) = plocs.iter().find(|pl| pl["subject"].as_str() == Some(killer.as_str())) {
+                                    kx = kloc["location"]["x"].as_f64().unwrap_or(0.0) as f32;
+                                    ky = kloc["location"]["y"].as_f64().unwrap_or(0.0) as f32;
+                                }
+                            }
+                            if !killer.is_empty() {
+                                round_killers.insert(killer.clone());
+                            }
+                            if !victim.is_empty() {
+                                round_victims.insert(victim.clone());
+                            }
+                            if let Some(assts) = k["assistants"].as_array() {
+                                for a in assts {
+                                    if let Some(ap) = a.as_str() {
+                                        round_assistants.insert(ap.to_string());
+                                    }
+                                }
+                            }
+                            round_kills.push(MatchRoundKill {
+                                time_ms,
+                                killer_puuid: killer,
+                                victim_puuid: victim,
+                                weapon_id,
+                                killer_x: kx,
+                                killer_y: ky,
+                                victim_x: vx,
+                                victim_y: vy,
+                            });
+                        }
+                    }
+                }
+            }
+
+            round_kills.sort_by_key(|k| k.time_ms);
+            if let Some(first) = round_kills.first() {
+                if !first.killer_puuid.is_empty() {
+                    *fk_map.entry(first.killer_puuid.clone()).or_insert(0) += 1;
+                }
+                if !first.victim_puuid.is_empty() {
+                    *fd_map.entry(first.victim_puuid.clone()).or_insert(0) += 1;
+                }
+            }
+            for sub in round_participants {
+                if round_killers.contains(&sub) || round_assistants.contains(&sub) || !round_victims.contains(&sub) {
+                    *kast_map.entry(sub).or_insert(0) += 1;
+                }
+            }
+
+            rounds.push(MatchRoundData {
+                round_num,
+                round_result,
+                winning_team,
+                kills: round_kills,
+                economies: round_economies,
+            });
+        }
+    }
+
+    let total_rounds = rounds.len().max(1) as u32;
+    let game_length_millis = json["matchInfo"]["gameLengthMillis"].as_u64().unwrap_or(0);
+
+    let mut players = Vec::new();
+    if let Some(arr) = json["players"].as_array() {
+        for p in arr {
+            let puuid = p["subject"].as_str().unwrap_or("").to_string();
+            let gn = p["gameName"].as_str().unwrap_or("").trim();
+            let tl = p["tagLine"].as_str().unwrap_or("").trim();
+            let riot_id = if !gn.is_empty() {
+                if tl.is_empty() {
+                    gn.to_string()
+                } else {
+                    format!("{}#{}", gn, tl)
+                }
+            } else {
+                name_map
+                    .get(&puuid)
+                    .cloned()
+                    .unwrap_or_else(|| "Player".to_string())
+            };
+            let agent_id = p["characterId"].as_str().unwrap_or("").to_string();
+            let team_id = p["teamId"].as_str().unwrap_or("Blue").to_string();
+            let party_id = p["partyId"].as_str().unwrap_or("").to_string();
+            let stats = &p["stats"];
+            let score = stats["score"].as_u64().unwrap_or(0) as u32;
+            let rp = (stats["roundsPlayed"].as_u64().unwrap_or(total_rounds as u64) as u32).max(1);
+            let total_damage = *dmg_map.get(&puuid).unwrap_or(&0);
+            let (hs, shots) = *hs_map.get(&puuid).unwrap_or(&(0, 0));
+            let hs_pct = if shots > 0 { (hs * 100) / shots } else { 0 };
+            let kast_rounds = *kast_map.get(&puuid).unwrap_or(&0);
+            let kast_pct = ((kast_rounds * 100) / rp).min(100);
+            players.push(MatchDetailPlayer {
+                puuid: puuid.clone(),
+                riot_id,
+                agent_id,
+                team_id,
+                party_id,
+                kills: stats["kills"].as_u64().unwrap_or(0) as u32,
+                deaths: stats["deaths"].as_u64().unwrap_or(0) as u32,
+                assists: stats["assists"].as_u64().unwrap_or(0) as u32,
+                score,
+                rank_tier: p["competitiveTier"].as_u64().unwrap_or(0) as u32,
+                level: p["accountLevel"].as_u64().unwrap_or(0) as u32,
+                rounds_played: rp,
+                acs: score / rp,
+                adr: (total_damage as f32) / (rp as f32),
+                hs_pct,
+                kast_pct,
+                fk: *fk_map.get(&puuid).unwrap_or(&0),
+                fd: *fd_map.get(&puuid).unwrap_or(&0),
+                total_damage,
+            });
+        }
+    }
+
+    players.sort_by(|a, b| b.score.cmp(&a.score));
+
+    Ok(MatchDetailsData {
+        match_id: match_id.to_string(),
+        game_length_millis,
+        players,
+        rounds,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BattlepassProgress {
+    #[serde(rename = "contractId")]
+    pub contract_id: String,
+    pub tier: u32,
+    #[serde(rename = "xpTowardsNext")]
+    pub xp_towards_next: u32,
+}
+
+/// Fetch live Battlepass tier & XP from Riot Contracts API
+pub async fn fetch_battlepass(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+) -> Result<BattlepassProgress, String> {
+    let (client, tokens, headers, _glz_base, pd_base) =
+        build_glz_context(profile_id, fallback_region).await?;
+
+    let json: Value = client
+        .get(format!("{}/contracts/v1/contracts/{}", pd_base, tokens.puuid))
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch contracts: {}", e))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid contracts JSON: {}", e))?;
+
+    let mut best_contract_id = String::new();
+    let mut best_tier = 0u32;
+    let mut best_xp = 0u32;
+
+    if let Some(arr) = json["Contracts"].as_array() {
+        for c in arr {
+            let tier = c["ProgressionLevelReached"].as_u64().unwrap_or(0) as u32;
+            let xp = c["ProgressionTowardsNextLevel"].as_u64().unwrap_or(0) as u32;
+            if tier >= best_tier {
+                best_tier = tier;
+                best_xp = xp;
+                best_contract_id = c["ContractDefinitionID"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+            }
+        }
+    }
+
+    Ok(BattlepassProgress {
+        contract_id: best_contract_id,
+        tier: best_tier,
+        xp_towards_next: best_xp,
+    })
 }

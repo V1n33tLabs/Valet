@@ -3,8 +3,26 @@ export interface ResolvedAgent {
   iconUrl: string | null;
 }
 
+export interface ResolvedMapAsset {
+  name: string;
+  splashUrl: string | null;
+  minimapUrl: string | null;
+  listViewUrl: string | null;
+  xMultiplier: number;
+  yMultiplier: number;
+  xScalarToAdd: number;
+  yScalarToAdd: number;
+}
+
+export interface ResolvedWeapon {
+  name: string;
+  iconUrl: string | null;
+}
+
 const agentCache = new Map<string, ResolvedAgent>();
 let mapsCache: Map<string, string> | null = null;
+let mapAssetsCache: Map<string, ResolvedMapAsset> | null = null;
+let weaponsCache: Map<string, ResolvedWeapon> | null = null;
 
 export async function resolveAgent(agentUuid?: string): Promise<ResolvedAgent> {
   if (!agentUuid) return { name: "Agent", iconUrl: null };
@@ -70,4 +88,75 @@ export async function resolveMapName(mapUrl: string): Promise<string> {
     rook: "Corrode",
   };
   return CODENAMES[raw] ?? parts[parts.length - 1] ?? "Unknown";
+}
+
+export async function resolveMapAsset(mapUrl: string): Promise<ResolvedMapAsset> {
+  if (!mapAssetsCache) {
+    mapAssetsCache = new Map<string, ResolvedMapAsset>();
+    try {
+      const resp = await fetch("https://valorant-api.com/v1/maps");
+      if (resp.ok) {
+        const json = await resp.json();
+        for (const m of json.data ?? []) {
+          if (m.mapUrl && m.displayName) {
+            mapAssetsCache.set(m.mapUrl.toLowerCase(), {
+              name: m.displayName,
+              splashUrl: m.splash || m.listViewIcon || null,
+              minimapUrl: m.displayIcon || null,
+              listViewUrl: m.listViewIcon || m.splash || null,
+              xMultiplier: m.xMultiplier ?? 0,
+              yMultiplier: m.yMultiplier ?? 0,
+              xScalarToAdd: m.xScalarToAdd ?? 0,
+              yScalarToAdd: m.yScalarToAdd ?? 0,
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const found = mapUrl ? mapAssetsCache.get(mapUrl.toLowerCase()) : undefined;
+  if (found) return found;
+  const fallbackName = await resolveMapName(mapUrl);
+  return {
+    name: fallbackName,
+    splashUrl: null,
+    minimapUrl: null,
+    listViewUrl: null,
+    xMultiplier: 0,
+    yMultiplier: 0,
+    xScalarToAdd: 0,
+    yScalarToAdd: 0,
+  };
+}
+
+export async function resolveWeaponsMap(): Promise<Record<string, ResolvedWeapon>> {
+  if (!weaponsCache) {
+    weaponsCache = new Map<string, ResolvedWeapon>();
+    try {
+      const resp = await fetch("https://valorant-api.com/v1/weapons");
+      if (resp.ok) {
+        const json = await resp.json();
+        for (const w of json.data ?? []) {
+          if (w.uuid && w.displayName) {
+            weaponsCache.set(w.uuid.toLowerCase(), {
+              name: w.displayName,
+              iconUrl: w.killStreamIcon || w.displayIcon || null,
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return Object.fromEntries(weaponsCache.entries());
+}
+
+export function clearMatchHelpersCache(): void {
+  agentCache.clear();
+  mapsCache = null;
+  mapAssetsCache = null;
+  weaponsCache = null;
 }
