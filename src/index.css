@@ -87,10 +87,14 @@ html[data-perf="1"] * {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+html[data-no-blur="1"] [class*="blur-"],
+html[data-perf="1"] [class*="blur-"] {
+  filter: none !important;
+}
 html[data-reduce-anim="1"] *,
 html[data-perf="1"] * {
-  transition-duration: 0.01ms !important;
-  animation-duration: 0.01ms !important;
+  transition: none !important;
+  animation: none !important;
 }
 
 @layer base {

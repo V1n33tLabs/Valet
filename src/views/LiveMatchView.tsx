@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Radio,
@@ -26,7 +26,13 @@ import type {
   MatchHistoryEntry,
   PartyData,
 } from "../types/account";
-import { resolveAgent, resolveMapName, type ResolvedAgent } from "../utils/matchHelpers";
+import {
+  resolveAgent,
+  resolveMapAsset,
+  resolveMapName,
+  type ResolvedAgent,
+  type ResolvedMapAsset,
+} from "../utils/matchHelpers";
 import { getRankColor, getRankIconUrl, getRankLabel } from "../utils/rankHelpers";
 import { PageHero } from "../components/PageHero";
 
@@ -57,11 +63,30 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
   const [loading, setLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const rankCacheRef = useRef<
+    Record<
+      string,
+      {
+        rankTier: LiveMatchPlayer["rankTier"];
+        rankDivision: number;
+        rr: number;
+        peakTier?: LiveMatchPlayer["peakTier"];
+        peakDivision?: number;
+      }
+    >
+  >({});
+  const [quickSkinsMap, setQuickSkinsMap] = useState<
+    Record<string, { vandal?: { name: string; icon: string }; phantom?: { name: string; icon: string } }>
+  >({});
+  const [quickStatsMap, setQuickStatsMap] = useState<
+    Record<string, { kd: string; ps: number; hsPct: number; wrPct: number; games: number }>
+  >({});
   const [inviteInput, setInviteInput] = useState("");
   const [codeInput, setCodeInput] = useState("");
   const [scoutPlayer, setScoutPlayer] = useState<LiveMatchPlayer | null>(null);
   const [loadoutPlayer, setLoadoutPlayer] = useState<LiveMatchPlayer | null>(null);
   const [showLineups, setShowLineups] = useState(true);
+  const [agentRoleMap, setAgentRoleMap] = useState<Record<string, string>>({});
   const [lineupsServiceEnabled, setLineupsServiceEnabled] = useState<boolean>(
     () => localStorage.getItem("valet_show_lineups") !== "0"
   );
@@ -92,19 +117,57 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
   } | null>(null);
 
   const [scoutMatches, setScoutMatches] = useState<MatchHistoryEntry[]>([]);
+  const [scoutRankProfile, setScoutRankProfile] = useState<{
+    currentTier: number;
+    currentTierName: string;
+    currentRr: number;
+    peakTier: number;
+    peakTierName: string;
+    peakRr: number;
+    peakSeasonName: string;
+    seasons: {
+      seasonId: string;
+      seasonName: string;
+      rankTier: number;
+      tierName: string;
+      rr: number;
+      wins: number;
+      games: number;
+      isPeak: boolean;
+    }[];
+  } | null>(null);
   const [scoutLoading, setScoutLoading] = useState(false);
   const [scoutError, setScoutError] = useState(false);
   const [scoutMaps, setScoutMaps] = useState<Record<string, string>>({});
+  const [scoutMapAssets, setScoutMapAssets] = useState<Record<string, ResolvedMapAsset>>({});
   const [scoutAgents, setScoutAgents] = useState<Record<string, ResolvedAgent>>({});
+  const [scoutVisibleCount, setScoutVisibleCount] = useState<number>(5);
+  const scoutCacheRef = useRef<
+    Record<
+      string,
+      {
+        matches: MatchHistoryEntry[];
+        rankProfile: typeof scoutRankProfile;
+        maps: Record<string, string>;
+        mapAssets: Record<string, ResolvedMapAsset>;
+        agents: Record<string, ResolvedAgent>;
+        fetchedAt: number;
+      }
+    >
+  >({});
 
   const [liveLoadout, setLiveLoadout] = useState<{
     playerCardId?: string | null;
     guns: { gunId: string; skinId: string; chromaId: string }[];
+    sprays?: string[];
+    flexes?: string[];
   } | null>(null);
   const [loadoutLoading, setLoadoutLoading] = useState(false);
   const [weaponCatalog, setWeaponCatalog] = useState<
     { uuid: string; displayName: string; defaultIcon: string; skins: Record<string, { name: string; icon: string }> }[]
   >([]);
+  const [sprayCatalog, setSprayCatalog] = useState<Record<string, { name: string; icon: string }>>({});
+  const [flexCatalog, setFlexCatalog] = useState<Record<string, { name: string; icon: string }>>({});
 
   useEffect(() => {
     if (!selectedId && (activeAccount?.id || accounts[0]?.id)) {
@@ -145,7 +208,22 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
 
       if (matchRes.status === "fulfilled") {
         const data = matchRes.value;
-        setMatchData(data);
+        // Preserve already-resolved ranks if a silent poll returns Unranked due to rate-limiting
+        const mergedPlayers = data.players.map((p) => {
+          if (p.rankTier !== "Unranked" || p.peakTier) {
+            rankCacheRef.current[p.puuid] = {
+              rankTier: p.rankTier,
+              rankDivision: p.rankDivision,
+              rr: p.rr,
+              peakTier: p.peakTier,
+              peakDivision: p.peakDivision,
+            };
+            return p;
+          }
+          const cached = rankCacheRef.current[p.puuid];
+          return cached ? { ...p, ...cached } : p;
+        });
+        setMatchData({ ...data, players: mergedPlayers });
         if (data.inMatch) {
           setSubTab("live");
           const mapName = await resolveMapName(data.mapId);
@@ -186,13 +264,17 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
       .then((r) => r.json())
       .then((json) => {
         const map: Record<string, string[]> = {};
+        const roleMap: Record<string, string> = {};
         for (const ag of json.data ?? []) {
           const abs = (ag.abilities ?? [])
             .filter((a: { slot?: string; displayName?: string }) => a.slot !== "Passive" && a.displayName)
             .map((a: { displayName: string }) => a.displayName.replace(/\//g, "_"));
-          map[(ag.uuid || "").toLowerCase()] = abs;
+          const uid = (ag.uuid || "").toLowerCase();
+          map[uid] = abs;
+          if (ag.role?.displayName) roleMap[uid] = ag.role.displayName;
         }
         setAgentAbilitiesMap(map);
+        setAgentRoleMap(roleMap);
       })
       .catch(() => {});
 
@@ -202,10 +284,25 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
         const list = (json.data ?? []).map((w: any) => {
           const skins: Record<string, { name: string; icon: string }> = {};
           for (const s of w.skins ?? []) {
-            const sIcon = s.displayIcon || s.chromas?.[0]?.displayIcon || w.displayIcon;
+            const isStandard =
+              (s.displayName || "").toLowerCase().startsWith("standard") ||
+              s.themeUuid === "5a629df4-4765-0214-bd40-fbb96542941f" ||
+              s.themeUuid === "0d7a5bfb-4850-098e-1add-6416480e26f3";
+            const sIcon = isStandard
+              ? w.displayIcon || s.displayIcon || ""
+              : s.displayIcon ||
+                s.chromas?.[0]?.displayIcon ||
+                s.levels?.[0]?.displayIcon ||
+                w.displayIcon ||
+                "";
             if (s.uuid) skins[s.uuid.toLowerCase()] = { name: s.displayName, icon: sIcon };
             for (const c of s.chromas ?? []) {
-              if (c.uuid) skins[c.uuid.toLowerCase()] = { name: s.displayName, icon: c.displayIcon || sIcon };
+              if (c.uuid) {
+                skins[c.uuid.toLowerCase()] = {
+                  name: s.displayName,
+                  icon: isStandard ? w.displayIcon || sIcon : c.displayIcon || sIcon,
+                };
+              }
             }
           }
           return {
@@ -216,6 +313,38 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
           };
         });
         setWeaponCatalog(list);
+      })
+      .catch(() => {});
+
+    fetch("https://valorant-api.com/v1/sprays")
+      .then((r) => r.json())
+      .then((json) => {
+        const map: Record<string, { name: string; icon: string }> = {};
+        for (const s of json.data ?? []) {
+          if (s.uuid) {
+            map[s.uuid.toLowerCase()] = {
+              name: s.displayName || "Spray",
+              icon: s.fullTransparentIcon || s.displayIcon || s.animationPng || "",
+            };
+          }
+        }
+        setSprayCatalog(map);
+      })
+      .catch(() => {});
+
+    fetch("https://valorant-api.com/v1/flex")
+      .then((r) => r.json())
+      .then((json) => {
+        const map: Record<string, { name: string; icon: string }> = {};
+        for (const f of json.data ?? []) {
+          if (f.uuid) {
+            map[f.uuid.toLowerCase()] = {
+              name: f.displayName || "Flex",
+              icon: f.displayIcon || f.displayIcon2 || "",
+            };
+          }
+        }
+        setFlexCatalog(map);
       })
       .catch(() => {});
   }, []);
@@ -264,26 +393,83 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
     };
   }, [lineupsServiceEnabled, matchData?.inMatch, resolvedMap, myAgentId, lineupSide, lineupType, agentAbilitiesMap]);
 
-  const openScout = (player: LiveMatchPlayer) => {
+  const formatRelativeAgo = (ms: number) => {
+    if (!ms) return "";
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 60) return "just now";
+    const mins = Math.floor(diffSec / 60);
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}h ago`;
+    const days = Math.floor(hrs / 24);
+    return `${days}d ago`;
+  };
+
+  const openScout = (player: LiveMatchPlayer, forceRefresh = false) => {
     setScoutPlayer(player);
-    setScoutMatches([]);
+    setScoutVisibleCount(5);
     setScoutError(false);
+
+    const cached = scoutCacheRef.current[player.puuid];
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 10 * 60 * 1000) {
+      setScoutMatches(cached.matches);
+      setScoutRankProfile(cached.rankProfile);
+      setScoutMaps(cached.maps);
+      setScoutMapAssets(cached.mapAssets);
+      setScoutAgents(cached.agents);
+      setScoutLoading(false);
+      return;
+    }
+
+    setScoutMatches([]);
+    setScoutRankProfile(null);
     setScoutLoading(true);
-    invoke<MatchHistoryEntry[]>("fetch_player_scout", {
-      profileId: selectedAccount?.profileId ?? null,
-      fallbackRegion: selectedAccount?.region ?? null,
-      targetPuuid: player.puuid,
-    })
-      .then(async (entries) => {
-        setScoutMatches(entries);
-        const mIds = Array.from(new Set(entries.map((m) => m.mapId).filter(Boolean)));
-        const aIds = Array.from(new Set(entries.map((m) => m.agentId).filter((id): id is string => Boolean(id))));
-        const [mRes, aRes] = await Promise.all([
-          Promise.all(mIds.map(async (id) => [id, await resolveMapName(id)] as const)),
-          Promise.all(aIds.map(async (id) => [id, await resolveAgent(id)] as const)),
-        ]);
-        setScoutMaps(Object.fromEntries(mRes));
-        setScoutAgents(Object.fromEntries(aRes));
+    Promise.allSettled([
+      invoke<MatchHistoryEntry[]>("fetch_player_scout", {
+        profileId: selectedAccount?.profileId ?? null,
+        fallbackRegion: selectedAccount?.region ?? null,
+        targetPuuid: player.puuid,
+      }),
+      invoke<any>("fetch_player_rank_history", {
+        profileId: selectedAccount?.profileId ?? null,
+        fallbackRegion: selectedAccount?.region ?? null,
+        targetPuuid: player.puuid,
+      }),
+    ])
+      .then(async ([matchRes, rankRes]) => {
+        const nextRank = rankRes.status === "fulfilled" ? rankRes.value : null;
+        if (nextRank) {
+          setScoutRankProfile(nextRank);
+        }
+        if (matchRes.status === "fulfilled") {
+          const entries = matchRes.value;
+          setScoutMatches(entries);
+          const mIds = Array.from(new Set(entries.map((m) => m.mapId).filter(Boolean)));
+          const aIds = Array.from(new Set(entries.map((m) => m.agentId).filter((id): id is string => Boolean(id))));
+          const [mRes, aRes] = await Promise.all([
+            Promise.all(mIds.map(async (id) => [id, await resolveMapAsset(id)] as const)),
+            Promise.all(aIds.map(async (id) => [id, await resolveAgent(id)] as const)),
+          ]);
+          const nextMapAssets = Object.fromEntries(mRes);
+          const nextMaps = Object.fromEntries(mRes.map(([id, asset]) => [id, asset.name]));
+          const nextAgents = Object.fromEntries(aRes);
+          setScoutMapAssets(nextMapAssets);
+          setScoutMaps(nextMaps);
+          setScoutAgents(nextAgents);
+
+          if (entries.length > 0 || nextRank) {
+            scoutCacheRef.current[player.puuid] = {
+              matches: entries,
+              rankProfile: nextRank,
+              maps: nextMaps,
+              mapAssets: nextMapAssets,
+              agents: nextAgents,
+              fetchedAt: Date.now(),
+            };
+          }
+        } else {
+          setScoutError(true);
+        }
       })
       .catch(() => setScoutError(true))
       .finally(() => setScoutLoading(false));
@@ -293,7 +479,12 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
     setLoadoutPlayer(player);
     setLiveLoadout(null);
     setLoadoutLoading(true);
-    invoke<{ playerCardId?: string | null; guns: { gunId: string; skinId: string; chromaId: string }[] }>(
+    invoke<{
+      playerCardId?: string | null;
+      guns: { gunId: string; skinId: string; chromaId: string }[];
+      sprays?: string[];
+      flexes?: string[];
+    }>(
       "fetch_live_player_loadout",
       {
         profileId: selectedAccount?.profileId ?? null,
@@ -325,8 +516,97 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
     }
   };
 
-  const blueTeam = matchData?.players.filter((p) => p.teamId === "Blue") ?? [];
-  const redTeam = matchData?.players.filter((p) => p.teamId !== "Blue") ?? [];
+  // Lazily fetch Vandal & Phantom quick skins for each player in the live match
+  useEffect(() => {
+    if (!matchData?.inMatch || !selectedAccount?.profileId || weaponCatalog.length === 0) return;
+    const VANDAL_UUID = "9c82e19d-4575-0200-1a81-3eacf00cf872";
+    const PHANTOM_UUID = "ee8e8d15-496b-07ac-e5f6-8fae5d4c7b1a";
+    const vandalMeta = weaponCatalog.find((w) => w.uuid.toLowerCase() === VANDAL_UUID);
+    const phantomMeta = weaponCatalog.find((w) => w.uuid.toLowerCase() === PHANTOM_UUID);
+    if (!vandalMeta && !phantomMeta) return;
+
+    let cancelled = false;
+    const missing = matchData.players.filter((p) => !quickSkinsMap[p.puuid]);
+    if (missing.length === 0) return;
+
+    (async () => {
+      for (const p of missing.slice(0, 10)) {
+        if (cancelled) break;
+        try {
+          const res = await invoke<{ guns: { gunId: string; skinId: string; chromaId: string }[] }>(
+            "fetch_live_player_loadout",
+            {
+              profileId: selectedAccount.profileId,
+              fallbackRegion: selectedAccount.region ?? null,
+              targetPuuid: p.puuid,
+            }
+          );
+          if (cancelled) break;
+          const vGun = res.guns.find((g) => g.gunId.toLowerCase() === VANDAL_UUID);
+          const pGun = res.guns.find((g) => g.gunId.toLowerCase() === PHANTOM_UUID);
+          const vSkin =
+            vGun && vandalMeta
+              ? vandalMeta.skins[vGun.chromaId.toLowerCase()] ||
+                vandalMeta.skins[vGun.skinId.toLowerCase()]
+              : undefined;
+          const pSkin =
+            pGun && phantomMeta
+              ? phantomMeta.skins[pGun.chromaId.toLowerCase()] ||
+                phantomMeta.skins[pGun.skinId.toLowerCase()]
+              : undefined;
+          setQuickSkinsMap((prev) => ({
+            ...prev,
+            [p.puuid]: { vandal: vSkin, phantom: pSkin },
+          }));
+        } catch {
+          // ignore individual loadout errors
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [matchData?.inMatch, matchData?.players.length, selectedAccount?.profileId, weaponCatalog.length]);
+
+  // Lazily fetch KD, PS, HS%, WR% (last 5 matches) for players in the live match
+  useEffect(() => {
+    if (!matchData?.inMatch || !selectedAccount?.profileId) return;
+    const missing = matchData.players.filter((p) => !quickStatsMap[p.puuid]);
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      for (const p of missing.slice(0, 10)) {
+        if (cancelled) break;
+        try {
+          const st = await invoke<{
+            kd: string;
+            ps: number;
+            hsPct: number;
+            wrPct: number;
+            games: number;
+          }>("fetch_live_player_summary", {
+            profileId: selectedAccount.profileId,
+            fallbackRegion: selectedAccount.region ?? null,
+            targetPuuid: p.puuid,
+          });
+          if (!cancelled && st.games > 0) {
+            setQuickStatsMap((prev) => ({ ...prev, [p.puuid]: st }));
+          }
+        } catch {
+          // ignore
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [matchData?.inMatch, matchData?.players.length, selectedAccount?.profileId]);
+
+  const myTeamId =
+    matchData?.players.find((p) => p.puuid === selectedAccount?.puuid)?.teamId || "Blue";
+  const allyTeam = matchData?.players.filter((p) => p.teamId === myTeamId) ?? [];
+  const enemyTeam = matchData?.players.filter((p) => p.teamId !== myTeamId) ?? [];
 
   const heroBadge = matchData?.inMatch
     ? `${matchData.phase === "pregame" ? "AGENT SELECT" : "IN GAME"}${
@@ -338,7 +618,9 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
       ).toUpperCase()}`
     : "OFFLINE";
 
-  const renderPlayerRow = (player: LiveMatchPlayer) => {
+  const [scoutDrawerTab, setScoutDrawerTab] = useState<"rank" | "agents">("rank");
+
+  const renderPlayerRow = (player: LiveMatchPlayer, partyColor?: string) => {
     const agent = player.agentId ? resolvedAgents[player.agentId] : undefined;
     const isSelf = selectedAccount?.puuid && player.puuid === selectedAccount.puuid;
     const displayName = player.incognito
@@ -346,6 +628,9 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
         ? `${agent.name} (Hidden)`
         : "Streamer Mode"
       : player.riotId;
+    const [pName, pTag] = displayName.includes("#")
+      ? displayName.split("#")
+      : [displayName, ""];
 
     const rankLabel = getRankLabel(player.rankTier, player.rankDivision);
     const rankColor = getRankColor(player.rankTier);
@@ -357,49 +642,131 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
     return (
       <div
         key={player.puuid}
-        className={`flex items-center justify-between gap-3 p-3 rounded-xl border transition-all ${
+        title={partyColor ? "In a party together" : undefined}
+        style={partyColor ? { borderLeftWidth: "3px", borderLeftColor: partyColor } : undefined}
+        className={`relative flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border transition-all ${
           isSelf
             ? "bg-[#ff4655]/10 border-[#ff4655]/40"
-            : "bg-white/[0.025] border-white/[0.06] hover:border-white/[0.12]"
+            : "bg-[#090a0f] border-white/[0.06] hover:border-white/[0.14]"
         }`}
       >
-        <div className="flex items-center gap-3 min-w-0">
+        {player.playerCardId && (
+          <div className="absolute inset-0 overflow-hidden rounded-xl pointer-events-none">
+            <div
+              className="w-full h-full opacity-20 bg-cover bg-center"
+              style={{
+                backgroundImage: `url(https://media.valorant-api.com/playercards/${player.playerCardId}/wideart.png)`,
+                maskImage:
+                  "linear-gradient(to right, rgba(0,0,0,0.35), rgba(0,0,0,0.9), rgba(0,0,0,0.35))",
+                WebkitMaskImage:
+                  "linear-gradient(to right, rgba(0,0,0,0.35), rgba(0,0,0,0.9), rgba(0,0,0,0.35))",
+              }}
+            />
+          </div>
+        )}
+        {/* Left: Agent Avatar + Name/Level + Current & Peak Rank */}
+        <div className="relative z-10 flex items-center gap-3 min-w-0 flex-1">
           {agent?.iconUrl ? (
             <img
               src={agent.iconUrl}
               alt={agent.name}
-              className="w-10 h-10 rounded-lg object-cover border border-white/10 bg-black/40 flex-shrink-0"
+              className="w-11 h-11 rounded-xl object-cover border border-white/10 bg-black/40 flex-shrink-0"
             />
           ) : (
-            <div className="w-10 h-10 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center flex-shrink-0">
+            <div className="w-11 h-11 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center flex-shrink-0">
               <Shield className="w-4 h-4 text-gray-500" />
             </div>
           )}
 
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="text-sm font-bold text-white truncate">{displayName}</span>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-xs font-black text-white truncate">{pName}</span>
+              {pTag && <span className="text-[11px] text-gray-500 shrink-0">#{pTag}</span>}
               {isSelf && (
-                <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-[#ff4655] text-white">
+                <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-[#ff4655] text-white shrink-0">
                   YOU
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2 text-[11px] text-gray-400 mt-0.5">
-              <span>{agent?.name ?? "Selecting..."}</span>
-              <span>•</span>
-              <span>Lvl {player.level}</span>
+
+            <div className="flex items-center gap-1.5 text-[10px] text-gray-400">
+              <span className="text-emerald-400 font-semibold">{agent?.name ?? "Selecting..."}</span>
+              {player.level > 0 && (
+                <>
+                  <span>•</span>
+                  <span>Lv {player.level}</span>
+                </>
+              )}
+            </div>
+
+            {/* Current & Peak Ranks directly beneath */}
+            <div className="flex items-center gap-4 pt-0.5">
+              <div className="relative group/rank flex items-center gap-1.5 cursor-default">
+                {player.rankTier !== "Unranked" && (
+                  <img
+                    src={getRankIconUrl(player.rankTier, player.rankDivision)}
+                    alt={rankLabel}
+                    className="w-4 h-4 object-contain shrink-0"
+                  />
+                )}
+                <div className="leading-tight">
+                  <div className="text-[11px] font-bold" style={{ color: rankColor }}>
+                    {rankLabel}
+                  </div>
+                  <div className="text-[9px] text-gray-500 font-mono">
+                    {player.rankTier !== "Unranked" ? `Current • ${player.rr} RR` : "Current"}
+                  </div>
+                </div>
+                <div className="pointer-events-none opacity-0 group-hover/rank:opacity-100 transition-opacity duration-150 absolute left-0 bottom-full mb-2 z-40 w-56 rounded-xl bg-[#151722] border border-white/15 p-3 shadow-2xl text-[11px] space-y-1">
+                  <div className="font-bold text-white">
+                    Current rank: {rankLabel}
+                  </div>
+                  <div className="text-gray-400">
+                    {player.rankTier !== "Unranked"
+                      ? `${player.rr} RR in the current competitive act.`
+                      : "No competitive rank recorded this act."}
+                  </div>
+                </div>
+              </div>
+
+              {peakLabel && (
+                <div className="relative group/peak flex items-center gap-1.5 cursor-default">
+                  <img
+                    src={getRankIconUrl(player.peakTier!, player.peakDivision ?? 0)}
+                    alt={peakLabel}
+                    className="w-4 h-4 object-contain shrink-0"
+                  />
+                  <div className="leading-tight">
+                    <div
+                      className="text-[11px] font-bold"
+                      style={{ color: getRankColor(player.peakTier!) }}
+                    >
+                      {peakLabel}
+                    </div>
+                    <div className="text-[9px] text-gray-500">Peak</div>
+                  </div>
+                  <div className="pointer-events-none opacity-0 group-hover/peak:opacity-100 transition-opacity duration-150 absolute left-0 bottom-full mb-2 z-40 w-60 rounded-xl bg-[#151722] border border-white/15 p-3 shadow-2xl text-[11px] space-y-1">
+                    <div className="font-bold text-white">
+                      Career best: {peakLabel} &mdash; their highest rank.
+                    </div>
+                    <div className="text-gray-400">
+                      Current rank is shown separately to the left.
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-shrink-0">
+        {/* Right: Actions on top + Quick Vandal/Phantom Skins below */}
+        <div className="relative z-10 flex flex-col items-end justify-between gap-2 flex-shrink-0">
           <div className="flex items-center gap-1">
             {!isSelf && (
               <>
                 <button
                   onClick={() => openScout(player)}
-                  className="px-2 py-1 rounded-md bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.07] text-[10px] font-bold text-gray-300 hover:text-white flex items-center gap-1 transition-colors"
+                  className="px-2 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-[10px] font-bold text-gray-200 hover:text-white flex items-center gap-1 transition-colors"
                   title={`Scout ${displayName}`}
                 >
                   <BarChart2 className="w-3 h-3" />
@@ -408,7 +775,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                 {!player.incognito && player.riotId.includes("#") && (
                   <button
                     onClick={() => runPartyAction("invite", player.riotId)}
-                    className="p-1.5 rounded-md bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.07] text-gray-300 hover:text-white transition-colors"
+                    className="p-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-gray-300 hover:text-white transition-colors"
                     title={`Invite ${player.riotId} to your party`}
                   >
                     <UserPlus className="w-3 h-3" />
@@ -418,44 +785,68 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
             )}
             <button
               onClick={() => openPlayerLoadout(player)}
-              className="p-1.5 rounded-md bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.07] text-gray-300 hover:text-white transition-colors"
+              className="p-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-gray-300 hover:text-white transition-colors"
               title={`View ${displayName}'s Loadout`}
             >
               <Eye className="w-3 h-3" />
             </button>
           </div>
 
-          {peakLabel && (
-            <div className="hidden sm:flex flex-col items-end">
-              <span className="text-[9px] uppercase tracking-wider text-gray-500 font-semibold">
-                Peak
-              </span>
-              <span
-                className="text-[11px] font-bold"
-                style={{ color: getRankColor(player.peakTier!) }}
-              >
-                {peakLabel}
-              </span>
+          {quickSkinsMap[player.puuid] && (
+            <div className="flex items-center gap-2">
+              {quickSkinsMap[player.puuid].vandal?.icon && (
+                <img
+                  src={quickSkinsMap[player.puuid].vandal!.icon}
+                  alt={quickSkinsMap[player.puuid].vandal!.name}
+                  title={`Vandal: ${quickSkinsMap[player.puuid].vandal!.name}`}
+                  onError={(e) => {
+                    e.currentTarget.style.display = "none";
+                  }}
+                  className="h-5 w-14 object-contain opacity-85 hover:opacity-100 transition-opacity"
+                />
+              )}
+              {quickSkinsMap[player.puuid].phantom?.icon && (
+                <img
+                  src={quickSkinsMap[player.puuid].phantom!.icon}
+                  alt={quickSkinsMap[player.puuid].phantom!.name}
+                  title={`Phantom: ${quickSkinsMap[player.puuid].phantom!.name}`}
+                  onError={(e) => {
+                    e.currentTarget.style.display = "none";
+                  }}
+                  className="h-5 w-14 object-contain opacity-85 hover:opacity-100 transition-opacity"
+                />
+              )}
             </div>
           )}
 
-          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/[0.06]">
-            {player.rankTier !== "Unranked" && (
-              <img
-                src={getRankIconUrl(player.rankTier, player.rankDivision)}
-                alt={rankLabel}
-                className="w-5 h-5 object-contain"
-              />
-            )}
-            <div className="text-right">
-              <div className="text-xs font-bold leading-tight" style={{ color: rankColor }}>
-                {rankLabel}
+          {quickStatsMap[player.puuid] && (
+            <div className="flex items-center gap-3 text-center pt-0.5">
+              <div>
+                <div className="text-[11px] font-black font-mono text-white leading-tight">
+                  {quickStatsMap[player.puuid].kd}
+                </div>
+                <div className="text-[8px] font-bold uppercase text-gray-500">KD</div>
               </div>
-              {player.rankTier !== "Unranked" && (
-                <div className="text-[10px] text-gray-500 font-mono">{player.rr} RR</div>
-              )}
+              <div>
+                <div className="text-[11px] font-black font-mono text-white leading-tight">
+                  {quickStatsMap[player.puuid].ps}
+                </div>
+                <div className="text-[8px] font-bold uppercase text-gray-500">PS</div>
+              </div>
+              <div>
+                <div className="text-[11px] font-black font-mono text-white leading-tight">
+                  {quickStatsMap[player.puuid].hsPct}%
+                </div>
+                <div className="text-[8px] font-bold uppercase text-gray-500">HS</div>
+              </div>
+              <div>
+                <div className="text-[11px] font-black font-mono text-white leading-tight">
+                  {quickStatsMap[player.puuid].wrPct}%
+                </div>
+                <div className="text-[8px] font-bold uppercase text-gray-500">WR</div>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     );
@@ -702,24 +1093,147 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
               )}
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="rounded-2xl bg-[#0d0e14] border border-sky-500/20 p-4 space-y-3">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-black uppercase tracking-wider text-sky-400">
-                  Defenders ({blueTeam.length})
-                </span>
-              </div>
-              <div className="space-y-2">{blueTeam.map(renderPlayerRow)}</div>
-            </div>
+            {matchData.phase === "ingame" &&
+              matchData.allyScore !== undefined &&
+              matchData.enemyScore !== undefined && (
+                <div className="flex items-center justify-center">
+                  <div className="inline-flex items-center rounded-xl bg-[#0d0e14] border border-white/[0.08] overflow-hidden shadow-lg">
+                    <div className="px-4 py-1.5 text-center bg-emerald-500/10 border-r border-white/[0.06]">
+                      <div className="text-[8px] font-bold uppercase tracking-wider text-emerald-400">
+                        ALLY
+                      </div>
+                      <div className="text-lg font-black font-mono text-white leading-tight">
+                        {matchData.allyScore}
+                      </div>
+                    </div>
+                    <div className="px-4 py-1.5 text-[9px] font-black uppercase tracking-widest text-gray-400">
+                      FIRST TO 13
+                    </div>
+                    <div className="px-4 py-1.5 text-center bg-[#ff4655]/10 border-l border-white/[0.06]">
+                      <div className="text-[8px] font-bold uppercase tracking-wider text-[#ff4655]">
+                        ENEMY
+                      </div>
+                      <div className="text-lg font-black font-mono text-white leading-tight">
+                        {matchData.enemyScore}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
-            <div className="rounded-2xl bg-[#0d0e14] border border-[#ff4655]/20 p-4 space-y-3">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-black uppercase tracking-wider text-[#ff4655]">
-                  Attackers ({redTeam.length})
-                </span>
-              </div>
-              <div className="space-y-2">{redTeam.map(renderPlayerRow)}</div>
-            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {[
+              {
+                title: "Ally Team",
+                list: allyTeam,
+                accent: "text-emerald-400",
+                border: "border-emerald-500/20",
+                palette: ["#38bdf8", "#a78bfa"],
+              },
+              {
+                title: "Enemy Team",
+                list: enemyTeam,
+                accent: "text-[#ff4655]",
+                border: "border-[#ff4655]/20",
+                palette: ["#fb7185", "#fb923c"],
+              },
+            ].map((team) => {
+              const TIER_ORDER = ["Unranked", "Iron", "Bronze", "Silver", "Gold", "Platinum", "Diamond", "Ascendant", "Immortal", "Radiant"];
+              const ranked = team.list.filter((p) => p.rankTier !== "Unranked");
+              const scoreOf = (p: LiveMatchPlayer) => {
+                const base = Math.max(0, TIER_ORDER.indexOf(p.rankTier));
+                return base === 0 ? 0 : base * 3 + (p.rankDivision || 1);
+              };
+              const highest = ranked.slice().sort((a, b) => scoreOf(b) - scoreOf(a))[0];
+              const avgScore = ranked.length > 0 ? Math.round(ranked.reduce((s, p) => s + scoreOf(p), 0) / ranked.length) : 0;
+              const avgTier = avgScore > 0 ? TIER_ORDER[Math.min(TIER_ORDER.length - 1, Math.floor(avgScore / 3))] : "Unranked";
+
+              const partyCounts = new Map<string, number>();
+              for (const p of team.list) {
+                if (p.partyId) partyCounts.set(p.partyId, (partyCounts.get(p.partyId) ?? 0) + 1);
+              }
+              const groupIds = Array.from(partyCounts.entries())
+                .filter(([, cnt]) => cnt >= 2)
+                .map(([pid]) => pid);
+              const groupColorMap = new Map<string, string>();
+              groupIds.forEach((pid, idx) => {
+                groupColorMap.set(pid, team.palette[idx % team.palette.length]);
+              });
+              const groupLabel =
+                groupIds.length === 0
+                  ? "No groups"
+                  : groupIds
+                      .map((pid) => {
+                        const c = partyCounts.get(pid) ?? 0;
+                        return c === 2 ? "Duo" : c === 3 ? "Trio" : `${c}-stack`;
+                      })
+                      .join(" + ");
+
+              return (
+                <div key={team.title} className={`rounded-2xl bg-[#0d0e14] border ${team.border} p-3.5 space-y-2.5`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    <span className={`text-xs font-black uppercase tracking-wider ${team.accent}`}>
+                      {team.title} &bull; {team.list.length} players
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2.5 text-[10px] text-gray-300">
+                      {(
+                        [
+                          { role: "Duelist", color: "#ff4655" },
+                          { role: "Initiator", color: "#38bdf8" },
+                          { role: "Controller", color: "#a78bfa" },
+                          { role: "Sentinel", color: "#34d399" },
+                        ] as const
+                      )
+                        .map(({ role, color }) => ({
+                          role,
+                          color,
+                          count: team.list.filter(
+                            (p) => p.agentId && agentRoleMap[p.agentId.toLowerCase()] === role
+                          ).length,
+                        }))
+                        .filter((r) => r.count > 0)
+                        .map((r) => (
+                          <span key={r.role} className="inline-flex items-center gap-1 font-medium">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full"
+                              style={{ backgroundColor: r.color }}
+                            />
+                            {r.count} {r.role}
+                          </span>
+                        ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-[#090a0f] border border-white/[0.05] text-[11px]">
+                    <div>
+                      <div className="text-[9px] text-gray-500 uppercase">Average rank</div>
+                      <div className="font-bold text-white">{avgTier}</div>
+                      <div className="text-[9px] text-gray-500">{ranked.length} of {team.list.length} ranked</div>
+                    </div>
+                    <div>
+                      <div className="text-[9px] text-gray-500 uppercase">Highest rank</div>
+                      <div className="font-bold text-white">
+                        {highest ? getRankLabel(highest.rankTier, highest.rankDivision) : "Unranked"}
+                      </div>
+                      <div className="text-[9px] text-gray-500 truncate">
+                        {highest ? highest.riotId.split("#")[0] : "No ranked players"}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[9px] text-gray-500 uppercase">Party groups</div>
+                      <div className="font-bold text-white">{groupLabel}</div>
+                      <div className="text-[9px] text-gray-500">
+                        {groupIds.length > 0 ? `${groupIds.length} group detected` : "Detected so far"}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    {team.list.map((p) =>
+                      renderPlayerRow(p, p.partyId ? groupColorMap.get(p.partyId) : undefined)
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
           </div>
         ) : (
@@ -1056,76 +1570,165 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
           </div>
         </div>
       )}
-      {/* Player Scout Modal */}
-      {scoutPlayer && (
+      {/* Player Scout Right-Side Drawer (Valo Coach style) */}
+      {scoutPlayer && (() => {
+        const currentTier = scoutRankProfile?.currentTier ?? 0;
+        const isCurrentRanked = scoutRankProfile
+          ? currentTier >= 3
+          : scoutPlayer.rankTier !== "Unranked";
+        const currentLabel = scoutRankProfile
+          ? scoutRankProfile.currentTierName
+          : getRankLabel(scoutPlayer.rankTier, scoutPlayer.rankDivision);
+        const currentRr = scoutRankProfile ? scoutRankProfile.currentRr : scoutPlayer.rr;
+
+        const peakTier = scoutRankProfile?.peakTier ?? 0;
+        const hasPeak = scoutRankProfile
+          ? peakTier >= 3
+          : Boolean(scoutPlayer.peakTier && scoutPlayer.peakTier !== "Unranked");
+        const peakLabel = scoutRankProfile
+          ? scoutRankProfile.peakTierName
+          : scoutPlayer.peakTier && scoutPlayer.peakTier !== "Unranked"
+          ? getRankLabel(scoutPlayer.peakTier, scoutPlayer.peakDivision ?? 0)
+          : "Unranked";
+
+        const [scoutName, scoutTag] = scoutPlayer.incognito
+          ? ["Hidden Player", ""]
+          : scoutPlayer.riotId.split("#");
+        const latestAgentName = scoutMatches[0]?.agentId
+          ? (scoutAgents[scoutMatches[0].agentId]?.name ?? resolvedAgents[scoutMatches[0].agentId]?.name)
+          : undefined;
+        const quickStats = quickStatsMap[scoutPlayer.puuid];
+
+        const topAgentsList = (() => {
+          const aMap = new Map<string, { id: string; games: number; wins: number; k: number; d: number }>();
+          for (const sm of scoutMatches) {
+            if (!sm.agentId) continue;
+            const cur = aMap.get(sm.agentId) || { id: sm.agentId, games: 0, wins: 0, k: 0, d: 0 };
+            cur.games += 1;
+            if (sm.won) cur.wins += 1;
+            cur.k += sm.kills;
+            cur.d += sm.deaths;
+            aMap.set(sm.agentId, cur);
+          }
+          return Array.from(aMap.values()).sort((a, b) => b.games - a.games);
+        })();
+
+        const wins = scoutMatches.filter((m) => m.won).length;
+        const losses = scoutMatches.length - wins;
+        const wr = scoutMatches.length > 0 ? Math.round((wins / scoutMatches.length) * 100) : 0;
+        const totalK = scoutMatches.reduce((s, m) => s + m.kills, 0);
+        const totalD = scoutMatches.reduce((s, m) => s + m.deaths, 0);
+        const kdRatio = totalD > 0 ? (totalK / totalD).toFixed(2) : totalK.toFixed(2);
+        const avgK = scoutMatches.length > 0 ? (totalK / scoutMatches.length).toFixed(1) : "0.0";
+        const visibleMatches = scoutMatches.slice(0, scoutVisibleCount);
+
+        return (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex justify-end"
           onClick={() => setScoutPlayer(null)}
         >
           <div
-            className="w-full max-w-lg rounded-2xl bg-[#0d0e14] border border-white/10 p-5 space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto"
+            className="w-full max-w-[560px] h-full bg-[#0b0c12] border-l border-white/10 p-5 space-y-4 shadow-2xl overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-[10px] font-bold uppercase tracking-wider text-[#ff4655]">
-                  Player Scout
-                </div>
-                <div className="text-base font-black text-white">
-                  {scoutPlayer.incognito ? "Hidden Player" : scoutPlayer.riotId}
-                </div>
-                <div className="text-[11px] text-gray-400">
-                  {scoutPlayer.agentId ? resolvedAgents[scoutPlayer.agentId]?.name : "Selecting..."} • Level {scoutPlayer.level}
+            {/* Header */}
+            <div className="flex items-center justify-between gap-3 pb-1">
+              <div className="flex items-center gap-3 min-w-0">
+                {scoutPlayer.agentId && resolvedAgents[scoutPlayer.agentId]?.iconUrl ? (
+                  <img
+                    src={resolvedAgents[scoutPlayer.agentId].iconUrl!}
+                    alt=""
+                    className="w-11 h-11 rounded-xl object-cover border border-white/10 shrink-0"
+                  />
+                ) : (
+                  <div className="w-11 h-11 rounded-xl bg-white/5 border border-white/10 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <div className="flex items-baseline gap-1.5 truncate">
+                    <span className="text-base font-black text-white truncate">{scoutName}</span>
+                    {scoutTag && <span className="text-xs font-semibold text-gray-500">#{scoutTag}</span>}
+                  </div>
+                  <div className="text-[11px] text-gray-400">
+                    Player scout &bull; {latestAgentName ? `Recent: ${latestAgentName}` : scoutPlayer.agentId ? resolvedAgents[scoutPlayer.agentId]?.name : `Lv ${scoutPlayer.level}`}
+                  </div>
                 </div>
               </div>
-              <button
-                onClick={() => setScoutPlayer(null)}
-                className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-gray-400 hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => openScout(scoutPlayer, true)}
+                  disabled={scoutLoading}
+                  title="Refresh scout data"
+                  className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.07] text-gray-400 hover:text-white transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-4 h-4 ${scoutLoading ? "animate-spin" : ""}`} />
+                </button>
+                <button
+                  onClick={() => setScoutPlayer(null)}
+                  className="p-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.07] text-gray-400 hover:text-white transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
+            {/* Current Rank & Career Peak */}
             <div className="grid grid-cols-2 gap-3">
-              <div className="p-3 rounded-xl bg-[#090a0f] border border-white/[0.06] flex items-center gap-3">
-                {scoutPlayer.rankTier !== "Unranked" && (
+              <div className="p-3.5 rounded-xl bg-[#090a0f] border border-white/[0.06] flex items-center gap-3">
+                {scoutRankProfile && currentTier >= 3 ? (
+                  <img
+                    src={`https://media.valorant-api.com/competitivetiers/03621f52-342b-cf4e-4f86-9350a49c6d04/${currentTier}/smallicon.png`}
+                    alt={currentLabel}
+                    className="w-9 h-9 object-contain shrink-0"
+                  />
+                ) : isCurrentRanked ? (
                   <img
                     src={getRankIconUrl(scoutPlayer.rankTier, scoutPlayer.rankDivision)}
                     alt={scoutPlayer.rankTier}
-                    className="w-8 h-8 object-contain"
+                    className="w-9 h-9 object-contain shrink-0"
                   />
-                )}
-                <div>
-                  <div className="text-[10px] text-gray-500 uppercase font-bold">Current Rank</div>
-                  <div className="text-sm font-black text-white">
-                    {getRankLabel(scoutPlayer.rankTier, scoutPlayer.rankDivision)}
+                ) : (
+                  <div className="w-9 h-9 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-xs font-black text-gray-500 shrink-0">
+                    U
                   </div>
-                  {scoutPlayer.rankTier !== "Unranked" && (
-                    <div className="text-[11px] text-sky-400 font-mono">{scoutPlayer.rr} RR</div>
-                  )}
+                )}
+                <div className="min-w-0">
+                  <div className="text-[10px] text-gray-500 font-semibold">Current Rank</div>
+                  <div className="text-sm font-black text-white truncate">{currentLabel}</div>
+                  <div className="text-[11px] text-gray-400 font-mono truncate">
+                    {isCurrentRanked ? `${currentRr} RR` : "Unranked / Placement"}
+                  </div>
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-[#090a0f] border border-white/[0.06] flex items-center gap-3">
-                {scoutPlayer.peakTier && scoutPlayer.peakTier !== "Unranked" && (
+              <div className="p-3.5 rounded-xl bg-[#090a0f] border border-white/[0.06] flex items-center gap-3">
+                {scoutRankProfile && peakTier >= 3 ? (
+                  <img
+                    src={`https://media.valorant-api.com/competitivetiers/03621f52-342b-cf4e-4f86-9350a49c6d04/${peakTier}/smallicon.png`}
+                    alt={peakLabel}
+                    className="w-9 h-9 object-contain shrink-0"
+                  />
+                ) : hasPeak && scoutPlayer.peakTier ? (
                   <img
                     src={getRankIconUrl(scoutPlayer.peakTier, scoutPlayer.peakDivision ?? 0)}
                     alt={scoutPlayer.peakTier}
-                    className="w-8 h-8 object-contain"
+                    className="w-9 h-9 object-contain shrink-0"
                   />
+                ) : (
+                  <div className="w-9 h-9 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-xs font-black text-gray-500 shrink-0">
+                    U
+                  </div>
                 )}
-                <div>
-                  <div className="text-[10px] text-gray-500 uppercase font-bold">Career Peak</div>
-                  <div className="text-sm font-black text-white">
-                    {scoutPlayer.peakTier && scoutPlayer.peakTier !== "Unranked"
-                      ? getRankLabel(scoutPlayer.peakTier, scoutPlayer.peakDivision ?? 0)
-                      : "Unranked"}
+                <div className="min-w-0">
+                  <div className="text-[10px] text-gray-500 font-semibold">Career peak</div>
+                  <div className="text-sm font-black text-white truncate">{peakLabel}</div>
+                  <div className="text-[11px] text-gray-400 truncate">
+                    {scoutRankProfile?.peakSeasonName || (hasPeak ? "All-time best" : "No competitive peak")}
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Recent Performance & Matches */}
+            {/* Recent Performance (above Rank history | Top agents like Valo Coach) */}
             {scoutLoading ? (
               <div className="p-4 rounded-xl bg-[#090a0f] border border-white/[0.06] text-xs text-gray-400 flex items-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin text-[#ff4655]" />
@@ -1137,98 +1740,244 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                   Game match history is unavailable. This can rarely happen.
                 </div>
                 <button
-                  onClick={() => openScout(scoutPlayer)}
+                  onClick={() => openScout(scoutPlayer, true)}
                   className="px-3 py-1.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-[10px] font-black uppercase text-amber-300 shrink-0"
                 >
                   Retry Now
                 </button>
               </div>
             ) : (
-              (() => {
-                const wins = scoutMatches.filter((m) => m.won).length;
-                const wr = Math.round((wins / scoutMatches.length) * 100);
-                const k = scoutMatches.reduce((s, m) => s + m.kills, 0);
-                const d = scoutMatches.reduce((s, m) => s + m.deaths, 0);
-                const kd = d > 0 ? (k / d).toFixed(2) : k.toFixed(2);
-                const avgK = (k / scoutMatches.length).toFixed(1);
-                return (
-                  <div className="space-y-3">
-                    <div className="p-3.5 rounded-xl bg-[#090a0f] border border-white/[0.06] space-y-2.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold text-white">Recent performance</span>
-                        <span className="text-gray-500">{scoutMatches.length} matches</span>
-                      </div>
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-black text-emerald-400">{wr}% win rate</span>
-                        <span className="text-gray-400">
-                          {wins}W - {scoutMatches.length - wins}L
-                        </span>
-                      </div>
-                      <div className="w-full h-1.5 rounded-full bg-red-500/30 overflow-hidden">
-                        <div className="h-full bg-emerald-400" style={{ width: `${wr}%` }} />
-                      </div>
-                      <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-                        <div className="p-2 rounded bg-[#0d0e14]">
-                          <div className="text-sm font-black text-sky-400">{kd}</div>
-                          <div className="text-[9px] text-gray-500 uppercase">K/D Ratio</div>
-                        </div>
-                        <div className="p-2 rounded bg-[#0d0e14]">
-                          <div className="text-sm font-black text-white">{avgK}</div>
-                          <div className="text-[9px] text-gray-500 uppercase">Avg Kills</div>
-                        </div>
-                        <div className="p-2 rounded bg-[#0d0e14]">
-                          <div className="text-sm font-black text-white">{k}</div>
-                          <div className="text-[9px] text-gray-500 uppercase">Total Kills</div>
-                        </div>
-                      </div>
+              <div className="p-4 rounded-xl bg-[#090a0f] border border-white/[0.06] space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-white">Recent performance</span>
+                  <span className="text-[11px] text-gray-500 font-mono">{scoutMatches.length} matches</span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-black text-emerald-400">
+                    {wr}% <span className="font-medium text-gray-400">win rate</span>
+                  </span>
+                  <span className="text-[11px] text-gray-400 font-mono">
+                    {wins}W - {losses}L
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-[#ff4655]/35 overflow-hidden">
+                  <div className="h-full bg-emerald-400 transition-all" style={{ width: `${wr}%` }} />
+                </div>
+                <div className="grid grid-cols-4 gap-2.5 pt-1">
+                  <div className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.04]">
+                    <div className="text-base font-black text-emerald-400 font-mono">{kdRatio}</div>
+                    <div className="text-[10px] text-gray-500">K/D Ratio</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.04]">
+                    <div className="text-base font-black text-white font-mono">
+                      {quickStats && quickStats.ps > 0 ? quickStats.ps : "—"}
                     </div>
+                    <div className="text-[10px] text-gray-500">Avg PS</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.04]">
+                    <div className="text-base font-black text-amber-300 font-mono">
+                      {quickStats && quickStats.games > 0 ? `${quickStats.hsPct}%` : "—"}
+                    </div>
+                    <div className="text-[10px] text-gray-500">Headshot %</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.04]">
+                    <div className="text-base font-black text-sky-400 font-mono">{avgK}</div>
+                    <div className="text-[10px] text-gray-500">Avg Kills</div>
+                  </div>
+                </div>
+              </div>
+            )}
 
-                    <div className="space-y-1.5">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
-                        Recent Matches
-                      </div>
-                      {scoutMatches.map((m) => {
-                        const ag = m.agentId ? scoutAgents[m.agentId] : undefined;
-                        const mapName = scoutMaps[m.mapId] || m.mapId;
-                        return (
-                          <div
-                            key={m.matchId}
-                            className="p-2.5 rounded-xl bg-[#090a0f] border border-white/[0.06] flex items-center justify-between gap-3"
-                          >
-                            <div className="flex items-center gap-2.5">
-                              {ag?.iconUrl && (
-                                <img src={ag.iconUrl} alt={ag.name} className="w-7 h-7 rounded object-cover" />
-                              )}
-                              <div>
-                                <div className="flex items-center gap-1.5">
-                                  <span
-                                    className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
-                                      m.won ? "bg-emerald-500/15 text-emerald-400" : "bg-[#ff4655]/15 text-[#ff4655]"
-                                    }`}
-                                  >
-                                    {m.won ? "Victory" : "Defeat"}
+            {/* Rank History & Top Agents Tabs */}
+            {scoutRankProfile && (
+              <div className="p-3.5 rounded-xl bg-[#090a0f] border border-white/[0.06] space-y-3">
+                <div className="flex items-center gap-4 border-b border-white/[0.06] pb-2">
+                  <button
+                    onClick={() => setScoutDrawerTab("rank")}
+                    className={`flex items-center gap-1.5 text-xs font-bold pb-1 -mb-2 border-b-2 transition-colors ${
+                      scoutDrawerTab === "rank"
+                        ? "border-white text-white"
+                        : "border-transparent text-gray-500 hover:text-gray-300"
+                    }`}
+                  >
+                    <span>Rank history</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.07] text-gray-300 font-mono">
+                      {scoutRankProfile.seasons.length}
+                    </span>
+                  </button>
+                  <button
+                    onClick={() => setScoutDrawerTab("agents")}
+                    className={`flex items-center gap-1.5 text-xs font-bold pb-1 -mb-2 border-b-2 transition-colors ${
+                      scoutDrawerTab === "agents"
+                        ? "border-white text-white"
+                        : "border-transparent text-gray-500 hover:text-gray-300"
+                    }`}
+                  >
+                    <span>Top agents</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.07] text-gray-300 font-mono">
+                      {topAgentsList.length}
+                    </span>
+                  </button>
+                </div>
+
+                {scoutDrawerTab === "rank" ? (
+                  scoutRankProfile.seasons.length > 0 ? (
+                    <div className="grid grid-cols-2 gap-2.5 max-h-40 overflow-y-auto pr-0.5">
+                      {scoutRankProfile.seasons.map((s) => (
+                        <div
+                          key={s.seasonId}
+                          className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                            s.isPeak
+                              ? "bg-amber-500/[0.05] border-amber-400/35"
+                              : "bg-[#0d0e14] border-white/[0.06]"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <img
+                              src={`https://media.valorant-api.com/competitivetiers/03621f52-342b-cf4e-4f86-9350a49c6d04/${s.rankTier}/smallicon.png`}
+                              alt={s.tierName}
+                              className="w-6 h-6 object-contain shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-bold text-white truncate text-xs">{s.tierName}</span>
+                                {s.isPeak && (
+                                  <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-300 border border-amber-400/30">
+                                    PEAK
                                   </span>
-                                  <span className="text-xs font-bold text-white">{mapName}</span>
-                                </div>
-                                <div className="text-[10px] text-gray-500">
-                                  {m.queue} • {m.teamScore}:{m.enemyScore}
-                                </div>
+                                )}
                               </div>
-                            </div>
-                            <div className="text-xs font-mono font-bold text-white">
-                              {m.kills}/{m.deaths}/{m.assists}
+                              <div className="text-[10px] text-gray-500 truncate">{s.seasonName}</div>
                             </div>
                           </div>
-                        );
-                      })}
+                          <div className="text-right shrink-0 font-mono">
+                            <div className="text-[10px] text-gray-400">{s.wins}W / {s.games} games</div>
+                            {s.rr > 0 && <div className="text-[9px] text-amber-300">{s.rr} RR</div>}
+                          </div>
+                        </div>
+                      ))}
                     </div>
+                  ) : (
+                    <div className="p-3 rounded-lg bg-[#0d0e14] border border-white/[0.06] text-xs text-gray-500">
+                      No competitive rank history recorded.
+                    </div>
+                  )
+                ) : topAgentsList.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {topAgentsList.map((agItem) => {
+                      const info = scoutAgents[agItem.id] || resolvedAgents[agItem.id];
+                      const agKd = agItem.d > 0 ? (agItem.k / agItem.d).toFixed(2) : agItem.k.toFixed(2);
+                      const agWr = Math.round((agItem.wins / agItem.games) * 100);
+                      return (
+                        <div
+                          key={agItem.id}
+                          className="p-2.5 rounded-xl bg-[#0d0e14] border border-white/[0.06] flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {info?.iconUrl && (
+                              <img src={info.iconUrl} alt="" className="w-7 h-7 rounded-lg object-cover shrink-0" />
+                            )}
+                            <div className="min-w-0">
+                              <div className="font-bold text-white truncate text-xs">{info?.name || "Agent"}</div>
+                              <div className="text-[10px] text-gray-500">{agItem.games} matches</div>
+                            </div>
+                          </div>
+                          <div className="text-right font-mono shrink-0">
+                            <div className="text-[11px] font-bold text-emerald-400">{agWr}% WR</div>
+                            <div className="text-[10px] text-gray-400">{agKd} K/D</div>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })()
+                ) : (
+                  <div className="p-3 rounded-lg bg-[#0d0e14] border border-white/[0.06] text-xs text-gray-500">
+                    No agent stats available.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Recent Matches */}
+            {!scoutLoading && !scoutError && scoutMatches.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">Recent Matches</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-md bg-white/[0.06] text-gray-400 font-mono">
+                    {visibleMatches.length}/{scoutMatches.length}
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {visibleMatches.map((m) => {
+                    const ag = m.agentId ? scoutAgents[m.agentId] : undefined;
+                    const mapAsset = scoutMapAssets[m.mapId];
+                    const mapName = mapAsset?.name || scoutMaps[m.mapId] || m.mapId;
+                    const splash = mapAsset?.splashUrl || mapAsset?.listViewUrl || null;
+                    const ago = formatRelativeAgo(m.startTimeMs);
+                    return (
+                      <div
+                        key={m.matchId}
+                        className="relative overflow-hidden p-3 rounded-xl bg-[#090a0f] border border-white/[0.07] flex items-center justify-between gap-3"
+                      >
+                        {splash && (
+                          <img
+                            src={splash}
+                            alt=""
+                            className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover opacity-20"
+                          />
+                        )}
+                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#090a0f]/95 via-[#090a0f]/75 to-[#090a0f]/90" />
+
+                        <div className="relative z-10 flex items-center gap-3 min-w-0">
+                          {ag?.iconUrl ? (
+                            <img src={ag.iconUrl} alt={ag.name} className="w-8 h-8 rounded-lg object-cover border border-white/10 shrink-0" />
+                          ) : (
+                            <div className="w-8 h-8 rounded-lg bg-white/5 border border-white/10 shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`text-[10px] font-black uppercase px-2 py-0.5 rounded ${
+                                  m.won ? "bg-emerald-500/20 text-emerald-400" : "bg-[#ff4655]/20 text-[#ff4655]"
+                                }`}
+                              >
+                                {m.won ? "Victory" : "Defeat"}
+                              </span>
+                              <span className="text-xs font-bold text-white truncate">{mapName}</span>
+                            </div>
+                            <div className="text-[11px] text-gray-400 mt-0.5 truncate">
+                              {m.queue}{ago ? ` • ${ago}` : ""}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="relative z-10 text-right shrink-0">
+                          <div className="text-sm font-black font-mono text-white">
+                            {m.kills}/{m.deaths}/{m.assists}
+                          </div>
+                          <div className="text-[10px] font-mono text-gray-400">
+                            {m.teamScore}:{m.enemyScore}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {scoutVisibleCount < scoutMatches.length && (
+                  <button
+                    onClick={() => setScoutVisibleCount((c) => c + 5)}
+                    className="w-full py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-bold text-gray-200 transition-colors"
+                  >
+                    Load 5 more
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Player Loadout Modal */}
       {loadoutPlayer && (
@@ -1276,26 +2025,80 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                 Fetching equipped skins...
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                {weaponCatalog.map((w) => {
-                  const equipped = liveLoadout?.guns.find((g) => g.gunId.toLowerCase() === w.uuid);
-                  const skin =
-                    (equipped && (w.skins[equipped.chromaId.toLowerCase()] || w.skins[equipped.skinId.toLowerCase()])) ||
-                    null;
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  {weaponCatalog.map((w) => {
+                    const equipped = liveLoadout?.guns.find((g) => g.gunId.toLowerCase() === w.uuid);
+                    const skin =
+                      (equipped && (w.skins[equipped.chromaId.toLowerCase()] || w.skins[equipped.skinId.toLowerCase()])) ||
+                      null;
+                    return (
+                      <div key={w.uuid} className="p-3 rounded-xl bg-[#090a0f] border border-white/[0.06] space-y-2">
+                        <div className="text-[10px] font-bold text-gray-500">{w.displayName}</div>
+                        <img
+                          src={skin?.icon || w.defaultIcon}
+                          alt={skin?.name || w.displayName}
+                          className="w-full h-12 object-contain"
+                        />
+                        <div className="text-[11px] font-bold text-white truncate">
+                          {skin?.name || `Standard ${w.displayName}`}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {(() => {
+                  const sfItems: { id: string; kind: "SPRAY" | "FLEX"; name: string; icon: string }[] = [];
+                  const seenSf = new Set<string>();
+                  for (const sid of liveLoadout?.sprays ?? []) {
+                    const key = sid.toLowerCase();
+                    if (seenSf.has(key)) continue;
+                    seenSf.add(key);
+                    const info = sprayCatalog[key];
+                    if (info) sfItems.push({ id: key, kind: "SPRAY", name: info.name, icon: info.icon });
+                  }
+                  for (const fid of liveLoadout?.flexes ?? []) {
+                    const key = fid.toLowerCase();
+                    if (seenSf.has(key)) continue;
+                    seenSf.add(key);
+                    const fInfo = flexCatalog[key];
+                    if (fInfo) {
+                      sfItems.push({ id: key, kind: "FLEX", name: fInfo.name, icon: fInfo.icon });
+                    } else if (sprayCatalog[key]) {
+                      sfItems.push({ id: key, kind: "SPRAY", name: sprayCatalog[key].name, icon: sprayCatalog[key].icon });
+                    }
+                  }
+                  if (sfItems.length === 0) return null;
                   return (
-                    <div key={w.uuid} className="p-3 rounded-xl bg-[#090a0f] border border-white/[0.06] space-y-2">
-                      <div className="text-[10px] font-bold text-gray-500">{w.displayName}</div>
-                      <img
-                        src={skin?.icon || w.defaultIcon}
-                        alt={skin?.name || w.displayName}
-                        className="w-full h-12 object-contain"
-                      />
-                      <div className="text-[11px] font-bold text-white truncate">
-                        {skin?.name || `Standard ${w.displayName}`}
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-gray-500">
+                        <span>SPRAYS &amp; FLEXES</span>
+                        <span className="font-mono text-gray-400">{sfItems.length}</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {sfItems.map((item) => (
+                          <div
+                            key={`${item.kind}-${item.id}`}
+                            className="p-3 rounded-xl bg-[#090a0f] border border-white/[0.06] flex items-center gap-3"
+                          >
+                            {item.icon ? (
+                              <img src={item.icon} alt={item.name} className="w-10 h-10 object-contain shrink-0 rounded" />
+                            ) : (
+                              <div className="w-10 h-10 rounded bg-white/5 shrink-0" />
+                            )}
+                            <div className="min-w-0">
+                              <div className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
+                                {item.kind}
+                              </div>
+                              <div className="text-xs font-bold text-white truncate">{item.name}</div>
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   );
-                })}
+                })()}
               </div>
             )}
           </div>

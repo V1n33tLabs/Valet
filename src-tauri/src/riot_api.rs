@@ -524,6 +524,10 @@ pub async fn fetch_full_account_data(
         peak_tier: None,
         peak_division: None,
     };
+    let mut active_season_id: Option<String> = None;
+    if let Ok((act_id, _)) = get_season_context(&client, &headers, &pd_base).await {
+        active_season_id = act_id;
+    }
     if let Ok(resp) = client
         .get(format!("{}/mmr/v1/players/{}", pd_base, tokens.puuid))
         .headers(headers.clone())
@@ -531,42 +535,16 @@ pub async fn fetch_full_account_data(
         .await
     {
         if let Ok(json) = resp.json::<Value>().await {
-            if let Some(comp) = json["QueueSkills"]["competitive"]["SeasonalInfoBySeasonID"].as_object() {
-                let mut best_tier_id = 0u32;
-                let mut latest_tier_id = 0u32;
-                let mut latest_rr = 0u32;
+            let parsed = parse_mmr_ranks(&json, active_season_id.as_deref());
+            let (t_name, t_div) = tier_id_to_rank(parsed.current_tier);
+            rank.tier = t_name;
+            rank.division = t_div;
+            rank.rr = parsed.current_rr;
 
-                for (_season_id, s_val) in comp {
-                    let tier = s_val["CompetitiveTier"].as_u64().unwrap_or(0) as u32;
-                    let rr = s_val["RankedRating"].as_u64().unwrap_or(0) as u32;
-                    if tier > best_tier_id {
-                        best_tier_id = tier;
-                    }
-                    if tier > 0 {
-                        latest_tier_id = tier;
-                        latest_rr = rr;
-                    }
-                }
-
-                if let Some(lcu_tier) = json["LatestCompetitiveUpdate"]["TierAfterUpdate"].as_u64() {
-                    if lcu_tier > 0 {
-                        latest_tier_id = lcu_tier as u32;
-                        latest_rr = json["LatestCompetitiveUpdate"]["RankedRatingAfterUpdate"]
-                            .as_u64()
-                            .unwrap_or(latest_rr as u64) as u32;
-                    }
-                }
-
-                let (t_name, t_div) = tier_id_to_rank(latest_tier_id);
-                rank.tier = t_name;
-                rank.division = t_div;
-                rank.rr = latest_rr;
-
-                if best_tier_id > 0 {
-                    let (p_name, p_div) = tier_id_to_rank(best_tier_id);
-                    rank.peak_tier = Some(p_name);
-                    rank.peak_division = Some(p_div);
-                }
+            if parsed.peak_tier >= 3 {
+                let (p_name, p_div) = tier_id_to_rank(parsed.peak_tier);
+                rank.peak_tier = Some(p_name);
+                rank.peak_division = Some(p_div);
             }
         }
     }
@@ -1046,6 +1024,175 @@ pub async fn fetch_player_scout(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerQuickStats {
+    pub kd: String,
+    pub ps: u32,
+    #[serde(rename = "hsPct")]
+    pub hs_pct: u32,
+    #[serde(rename = "wrPct")]
+    pub wr_pct: u32,
+    pub games: u32,
+}
+
+pub async fn fetch_live_player_summary(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+    target_puuid: &str,
+) -> Result<PlayerQuickStats, String> {
+    static QUICK_STATS_CACHE: std::sync::OnceLock<
+        tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, PlayerQuickStats)>>,
+    > = std::sync::OnceLock::new();
+    let cache = QUICK_STATS_CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+    {
+        let guard = cache.lock().await;
+        if let Some((ts, st)) = guard.get(target_puuid) {
+            if ts.elapsed().as_secs() < 180 {
+                return Ok(st.clone());
+            }
+        }
+    }
+
+    let (client, _tokens, headers, _glz_base, pd_base) =
+        build_glz_context(profile_id, fallback_region).await?;
+
+    let hist_resp = client
+        .get(format!(
+            "{}/match-history/v1/history/{}?startIndex=0&endIndex=5",
+            pd_base, target_puuid
+        ))
+        .headers(headers.clone())
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let hist_json: Value = hist_resp.json().await.map_err(|e| e.to_string())?;
+    let match_ids: Vec<String> = hist_json["History"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x["MatchID"].as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if match_ids.is_empty() {
+        return Ok(PlayerQuickStats {
+            kd: "0.00".to_string(),
+            ps: 0,
+            hs_pct: 0,
+            wr_pct: 0,
+            games: 0,
+        });
+    }
+
+    let mut handles = Vec::with_capacity(match_ids.len());
+    for mid in match_ids {
+        let c = client.clone();
+        let h = headers.clone();
+        let pd = pd_base.clone();
+        let tpuuid = target_puuid.to_string();
+        handles.push(tokio::spawn(async move {
+            let resp = c
+                .get(format!("{}/match-details/v1/matches/{}", pd, mid))
+                .headers(h)
+                .timeout(std::time::Duration::from_secs(5))
+                .send()
+                .await
+                .ok()?;
+            let md: Value = resp.json().await.ok()?;
+            let players = md["players"].as_array()?;
+            let me = players.iter().find(|p| p["subject"].as_str() == Some(&tpuuid))?;
+            let my_team = me["teamId"].as_str().unwrap_or("");
+            let k = me["stats"]["kills"].as_u64().unwrap_or(0) as u32;
+            let d = me["stats"]["deaths"].as_u64().unwrap_or(0) as u32;
+            let score = me["stats"]["score"].as_u64().unwrap_or(0) as u32;
+            let rounds = me["stats"]["roundsPlayed"].as_u64().unwrap_or(1).max(1) as u32;
+            let won = md["teams"]
+                .as_array()
+                .and_then(|ts| ts.iter().find(|t| t["teamId"].as_str() == Some(my_team)))
+                .and_then(|t| t["won"].as_bool())
+                .unwrap_or(false);
+
+            let mut hs = 0u32;
+            let mut bs = 0u32;
+            let mut ls = 0u32;
+            if let Some(rr_arr) = md["roundResults"].as_array() {
+                for r in rr_arr {
+                    if let Some(pstats) = r["playerStats"].as_array() {
+                        if let Some(ps) = pstats.iter().find(|p| p["subject"].as_str() == Some(&tpuuid)) {
+                            if let Some(dmg_arr) = ps["damage"].as_array() {
+                                for dmg in dmg_arr {
+                                    hs += dmg["headshots"].as_u64().unwrap_or(0) as u32;
+                                    bs += dmg["bodyshots"].as_u64().unwrap_or(0) as u32;
+                                    ls += dmg["legshots"].as_u64().unwrap_or(0) as u32;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some((k, d, score / rounds, hs, bs + ls, won))
+        }));
+    }
+
+    let mut total_k = 0u32;
+    let mut total_d = 0u32;
+    let mut total_acs = 0u32;
+    let mut total_hs = 0u32;
+    let mut total_non_hs = 0u32;
+    let mut wins = 0u32;
+    let mut games = 0u32;
+
+    for h in handles {
+        if let Ok(Some((k, d, acs, hs, non_hs, won))) = h.await {
+            total_k += k;
+            total_d += d;
+            total_acs += acs;
+            total_hs += hs;
+            total_non_hs += non_hs;
+            if won {
+                wins += 1;
+            }
+            games += 1;
+        }
+    }
+
+    let kd = if total_d > 0 {
+        format!("{:.2}", total_k as f64 / total_d as f64)
+    } else {
+        format!("{:.2}", total_k as f64)
+    };
+    let ps = if games > 0 { total_acs / games } else { 0 };
+    let total_hits = total_hs + total_non_hs;
+    let hs_pct = if total_hits > 0 {
+        ((total_hs as f64 / total_hits as f64) * 100.0).round() as u32
+    } else {
+        0
+    };
+    let wr_pct = if games > 0 {
+        ((wins as f64 / games as f64) * 100.0).round() as u32
+    } else {
+        0
+    };
+
+    let result = PlayerQuickStats {
+        kd,
+        ps,
+        hs_pct,
+        wr_pct,
+        games,
+    };
+    if games > 0 {
+        let mut guard = cache.lock().await;
+        guard.insert(
+            target_puuid.to_string(),
+            (std::time::Instant::now(), result.clone()),
+        );
+    }
+    Ok(result)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerSeasonRank {
     #[serde(rename = "seasonId")]
     pub season_id: String,
@@ -1097,27 +1244,69 @@ fn tier_num_to_label(tier: u32) -> String {
     }
 }
 
-pub async fn fetch_player_rank_history(
-    profile_id: Option<&str>,
-    fallback_region: Option<&str>,
-    target_puuid: &str,
-) -> Result<PlayerRankProfile, String> {
-    let (client, _tokens, headers, _glz_base, pd_base) =
-        build_glz_context(profile_id, fallback_region).await?;
+#[derive(Debug, Clone)]
+struct ParsedMmrRanks {
+    current_tier: u32,
+    current_rr: u32,
+    peak_tier: u32,
+    peak_rr: u32,
+    peak_season_id: Option<String>,
+}
 
-    let mmr_url = format!("{}/mmr/v1/players/{}", pd_base, target_puuid);
-    let mmr_json: Value = client
-        .get(&mmr_url)
-        .headers(headers)
+async fn get_season_context(
+    client: &reqwest::Client,
+    headers: &reqwest::header::HeaderMap,
+    pd_base: &str,
+) -> Result<(Option<String>, std::collections::HashMap<String, (String, String)>), String> {
+    static SEASON_CTX_CACHE: std::sync::OnceLock<
+        tokio::sync::Mutex<
+            Option<(
+                std::time::Instant,
+                Option<String>,
+                std::collections::HashMap<String, (String, String)>,
+            )>,
+        >,
+    > = std::sync::OnceLock::new();
+    let cache = SEASON_CTX_CACHE.get_or_init(|| tokio::sync::Mutex::new(None));
+    {
+        let guard = cache.lock().await;
+        if let Some((ts, act_id, meta)) = guard.as_ref() {
+            if ts.elapsed().as_secs() < 1800 && !meta.is_empty() {
+                return Ok((act_id.clone(), meta.clone()));
+            }
+        }
+    }
+
+    let mut active_act_id: Option<String> = None;
+    let shared_base = pd_base.replace("https://pd.", "https://shared.");
+    if let Ok(c_resp) = client
+        .get(format!("{}/content-service/v3/content", shared_base))
+        .headers(headers.clone())
+        .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
-        .map_err(|e| format!("Failed to fetch MMR: {}", e))?
-        .json()
-        .await
-        .map_err(|e| format!("Invalid MMR JSON: {}", e))?;
+    {
+        if let Ok(c_json) = c_resp.json::<Value>().await {
+            if let Some(seasons) = c_json["Seasons"].as_array() {
+                for s in seasons {
+                    if s["Type"].as_str() == Some("act") && s["IsActive"].as_bool() == Some(true) {
+                        if let Some(id) = s["ID"].as_str() {
+                            active_act_id = Some(id.to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let mut season_meta = std::collections::HashMap::<String, (String, String)>::new();
-    if let Ok(s_resp) = client.get("https://valorant-api.com/v1/seasons").send().await {
+    if let Ok(s_resp) = client
+        .get("https://valorant-api.com/v1/seasons")
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+    {
         if let Ok(s_json) = s_resp.json::<Value>().await {
             if let Some(arr) = s_json["data"].as_array() {
                 let ep_names: std::collections::HashMap<String, String> = arr
@@ -1149,16 +1338,148 @@ pub async fn fetch_player_rank_history(
         }
     }
 
+    if active_act_id.is_some() || !season_meta.is_empty() {
+        let mut guard = cache.lock().await;
+        *guard = Some((std::time::Instant::now(), active_act_id.clone(), season_meta.clone()));
+    }
+
+    Ok((active_act_id, season_meta))
+}
+
+fn season_peak_tier_from_info(info: &Value) -> u32 {
+    let end_tier = info["CompetitiveTier"].as_u64().unwrap_or(0) as u32;
+    let mut max_wins_tier = 0u32;
+    if let Some(wbt) = info["WinsByTier"].as_object() {
+        for (tier_key, count_val) in wbt {
+            if count_val.as_u64().unwrap_or(0) > 0 {
+                if let Ok(t) = tier_key.parse::<u32>() {
+                    if t >= 3 && t > max_wins_tier {
+                        max_wins_tier = t;
+                    }
+                }
+            }
+        }
+    }
+    max_wins_tier.max(if end_tier >= 3 { end_tier } else { 0 })
+}
+
+fn parse_mmr_ranks(mmr_json: &Value, active_season_id: Option<&str>) -> ParsedMmrRanks {
+    let seasonal = mmr_json["QueueSkills"]["competitive"]["SeasonalInfoBySeasonID"].as_object();
+
+    let mut current_tier = 0u32;
+    let mut current_rr = 0u32;
+
+    if let Some(act_id) = active_season_id {
+        if let Some(info) = seasonal.and_then(|m| m.get(act_id)) {
+            let tier = info["CompetitiveTier"].as_u64().unwrap_or(0) as u32;
+            if tier >= 3 {
+                current_tier = tier;
+                current_rr = info["RankedRating"].as_u64().unwrap_or(0) as u32;
+            }
+        }
+        let latest_upd = &mmr_json["LatestCompetitiveUpdate"];
+        if latest_upd["SeasonID"].as_str() == Some(act_id) {
+            if let Some(t) = latest_upd["TierAfterUpdate"].as_u64() {
+                if t >= 3 {
+                    current_tier = t as u32;
+                    current_rr = latest_upd["RankedRatingAfterUpdate"]
+                        .as_u64()
+                        .unwrap_or(current_rr as u64) as u32;
+                }
+            }
+        }
+    } else {
+        let latest_upd = &mmr_json["LatestCompetitiveUpdate"];
+        if let Some(t) = latest_upd["TierAfterUpdate"].as_u64() {
+            if t >= 3 {
+                current_tier = t as u32;
+                current_rr = latest_upd["RankedRatingAfterUpdate"].as_u64().unwrap_or(0) as u32;
+            }
+        }
+    }
+
+    let mut peak_tier = 0u32;
+    let mut peak_rr = 0u32;
+    let mut peak_season_id: Option<String> = None;
+
+    if let Some(comp) = seasonal {
+        for (sid, info) in comp {
+            let s_peak = season_peak_tier_from_info(info);
+            if s_peak < 3 {
+                continue;
+            }
+            let end_tier = info["CompetitiveTier"].as_u64().unwrap_or(0) as u32;
+            let rr = if s_peak == end_tier {
+                info["RankedRating"].as_u64().unwrap_or(0) as u32
+            } else {
+                0
+            };
+            if (s_peak, rr) > (peak_tier, peak_rr) {
+                peak_tier = s_peak;
+                peak_rr = rr;
+                peak_season_id = Some(sid.clone());
+            }
+        }
+    }
+
+    ParsedMmrRanks {
+        current_tier,
+        current_rr,
+        peak_tier,
+        peak_rr,
+        peak_season_id,
+    }
+}
+
+pub async fn fetch_player_rank_history(
+    profile_id: Option<&str>,
+    fallback_region: Option<&str>,
+    target_puuid: &str,
+) -> Result<PlayerRankProfile, String> {
+    let (client, _tokens, headers, _glz_base, pd_base) =
+        build_glz_context(profile_id, fallback_region).await?;
+
+    let (active_season_id, season_meta) = get_season_context(&client, &headers, &pd_base).await?;
+
+    let mmr_url = format!("{}/mmr/v1/players/{}", pd_base, target_puuid);
+    let mmr_json: Value = client
+        .get(&mmr_url)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch MMR: {}", e))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid MMR JSON: {}", e))?;
+
+    let parsed = parse_mmr_ranks(&mmr_json, active_season_id.as_deref());
+
     let mut rows: Vec<(String, PlayerSeasonRank)> = Vec::new();
     if let Some(seasonal) = mmr_json["QueueSkills"]["competitive"]["SeasonalInfoBySeasonID"].as_object() {
         for (sid, info) in seasonal {
-            let tier = info["CompetitiveTier"].as_u64().unwrap_or(0) as u32;
+            let s_peak = season_peak_tier_from_info(info);
+            let end_tier = info["CompetitiveTier"].as_u64().unwrap_or(0) as u32;
             let games = info["NumberOfGames"].as_u64().unwrap_or(0) as u32;
             let wins = info["NumberOfWins"].as_u64().unwrap_or(0) as u32;
-            let rr = info["RankedRating"].as_u64().unwrap_or(0) as u32;
-            if tier < 3 {
+            let act_rank = info["Rank"].as_u64().unwrap_or(0) as u32;
+            let is_current = active_season_id.as_deref() == Some(sid.as_str());
+
+            if s_peak < 3 {
                 continue;
             }
+            // Past seasons only count in Rank History if the player earned an Act Rank (9+ wins / Rank > 0)
+            if !is_current && wins < 9 && act_rank == 0 {
+                continue;
+            }
+            if is_current && end_tier < 3 {
+                continue;
+            }
+
+            let rr = if s_peak == end_tier {
+                info["RankedRating"].as_u64().unwrap_or(0) as u32
+            } else {
+                0
+            };
             let (sname, stime) = season_meta
                 .get(sid)
                 .cloned()
@@ -1168,8 +1489,8 @@ pub async fn fetch_player_rank_history(
                 PlayerSeasonRank {
                     season_id: sid.clone(),
                     season_name: sname,
-                    rank_tier: tier,
-                    tier_name: tier_num_to_label(tier),
+                    rank_tier: s_peak,
+                    tier_name: tier_num_to_label(s_peak),
                     rr,
                     wins,
                     games,
@@ -1197,26 +1518,27 @@ pub async fn fetch_player_rank_history(
         seasons[pi].is_peak = true;
     }
 
-    let latest_upd = &mmr_json["LatestCompetitiveUpdate"];
-    let current_tier = latest_upd["TierAfterUpdate"]
-        .as_u64()
-        .map(|v| v as u32)
-        .unwrap_or_else(|| seasons.first().map(|s| s.rank_tier).unwrap_or(0));
-    let current_rr = latest_upd["RankedRatingAfterUpdate"]
-        .as_u64()
-        .map(|v| v as u32)
-        .unwrap_or_else(|| seasons.first().map(|s| s.rr).unwrap_or(0));
-
     let peak_s = peak_idx.and_then(|pi| seasons.get(pi));
+    let peak_tier = peak_s.map(|s| s.rank_tier).unwrap_or(parsed.peak_tier);
+    let peak_rr = peak_s.map(|s| s.rr).unwrap_or(parsed.peak_rr);
+    let peak_season_name = peak_s
+        .map(|s| s.season_name.clone())
+        .or_else(|| {
+            parsed
+                .peak_season_id
+                .as_ref()
+                .and_then(|id| season_meta.get(id).map(|(n, _)| n.clone()))
+        })
+        .unwrap_or_default();
 
     Ok(PlayerRankProfile {
-        current_tier,
-        current_tier_name: tier_num_to_label(current_tier),
-        current_rr,
-        peak_tier: peak_s.map(|s| s.rank_tier).unwrap_or(0),
-        peak_tier_name: peak_s.map(|s| s.tier_name.clone()).unwrap_or_else(|| "Unranked".to_string()),
-        peak_rr: peak_s.map(|s| s.rr).unwrap_or(0),
-        peak_season_name: peak_s.map(|s| s.season_name.clone()).unwrap_or_default(),
+        current_tier: parsed.current_tier,
+        current_tier_name: tier_num_to_label(parsed.current_tier),
+        current_rr: parsed.current_rr,
+        peak_tier,
+        peak_tier_name: tier_num_to_label(peak_tier),
+        peak_rr,
+        peak_season_name,
         seasons,
     })
 }
@@ -1418,6 +1740,10 @@ pub struct LiveMatchPlayer {
     pub peak_tier: Option<String>,
     #[serde(rename = "peakDivision")]
     pub peak_division: Option<u32>,
+    #[serde(rename = "partyId")]
+    pub party_id: Option<String>,
+    #[serde(rename = "playerCardId")]
+    pub player_card_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -1429,6 +1755,10 @@ pub struct LiveMatchData {
     pub map_id: String,
     #[serde(rename = "queueId")]
     pub queue_id: String,
+    #[serde(rename = "allyScore")]
+    pub ally_score: Option<u32>,
+    #[serde(rename = "enemyScore")]
+    pub enemy_score: Option<u32>,
     pub players: Vec<LiveMatchPlayer>,
 }
 
@@ -1484,7 +1814,7 @@ pub async fn fetch_live_match(
     let mut phase = "none".to_string();
     let mut map_id = String::new();
     let mut queue_id = String::new();
-    let mut raw_players: Vec<(String, Option<String>, String, u32, bool)> = Vec::new();
+    let mut raw_players: Vec<(String, Option<String>, String, u32, bool, Option<String>)> = Vec::new();
 
     // 1. Check Core-Game (in-game)
     if let Ok(resp) = client
@@ -1516,8 +1846,12 @@ pub async fn fetch_live_match(
                                     let team = p["TeamID"].as_str().unwrap_or("Blue").to_string();
                                     let lvl = p["PlayerIdentity"]["AccountLevel"].as_u64().unwrap_or(1) as u32;
                                     let incog = p["PlayerIdentity"]["Incognito"].as_bool().unwrap_or(false);
+                                    let card = p["PlayerIdentity"]["PlayerCardID"]
+                                        .as_str()
+                                        .filter(|s| !s.is_empty())
+                                        .map(|s| s.to_string());
                                     if !subj.is_empty() {
-                                        raw_players.push((subj, agent, team, lvl, incog));
+                                        raw_players.push((subj, agent, team, lvl, incog, card));
                                     }
                                 }
                             }
@@ -1555,8 +1889,145 @@ pub async fn fetch_live_match(
                                         let agent = p["CharacterID"].as_str().map(|s| s.to_string());
                                         let lvl = p["PlayerIdentity"]["AccountLevel"].as_u64().unwrap_or(1) as u32;
                                         let incog = p["PlayerIdentity"]["Incognito"].as_bool().unwrap_or(false);
+                                        let card = p["PlayerIdentity"]["PlayerCardID"]
+                                            .as_str()
+                                            .filter(|s| !s.is_empty())
+                                            .map(|s| s.to_string());
                                         if !subj.is_empty() {
-                                            raw_players.push((subj, agent, "Blue".to_string(), lvl, incog));
+                                            raw_players.push((subj, agent, "Blue".to_string(), lvl, incog, card));
+                                        }
+                                    }
+                                }
+                                // Resolve enemy team in pregame:
+                                // 1) EnemyTeam / Teams in pregame/v1/matches (if provided)
+                                // 2) Local Riot Client chat/v6/conversations (ares-coregame, ares-pregame, all MUCs) + chat/v5/participants?cid=...
+                                let ally_set: std::collections::HashSet<String> =
+                                    raw_players.iter().map(|p| p.0.clone()).collect();
+                                let mut seen = std::collections::HashSet::new();
+
+                                if let Some(arr) = m_json["EnemyTeam"]["Players"].as_array() {
+                                    for p in arr {
+                                        let subj = p["Subject"].as_str().unwrap_or("").to_string();
+                                        let agent = p["CharacterID"].as_str().map(|s| s.to_string());
+                                        let lvl = p["PlayerIdentity"]["AccountLevel"].as_u64().unwrap_or(0) as u32;
+                                        let incog = p["PlayerIdentity"]["Incognito"].as_bool().unwrap_or(false);
+                                        let card = p["PlayerIdentity"]["PlayerCardID"]
+                                            .as_str()
+                                            .filter(|s| !s.is_empty())
+                                            .map(|s| s.to_string());
+                                        if !subj.is_empty() && !ally_set.contains(&subj) && seen.insert(subj.clone()) {
+                                            raw_players.push((subj, agent, "Red".to_string(), lvl, incog, card));
+                                        }
+                                    }
+                                }
+                                if let Some(teams) = m_json["Teams"].as_array() {
+                                    for t in teams {
+                                        if let Some(arr) = t["Players"].as_array() {
+                                            for p in arr {
+                                                let subj = p["Subject"].as_str().unwrap_or("").to_string();
+                                                let agent = p["CharacterID"].as_str().map(|s| s.to_string());
+                                                let lvl = p["PlayerIdentity"]["AccountLevel"].as_u64().unwrap_or(0) as u32;
+                                                let incog = p["PlayerIdentity"]["Incognito"].as_bool().unwrap_or(false);
+                                                let card = p["PlayerIdentity"]["PlayerCardID"]
+                                                    .as_str()
+                                                    .filter(|s| !s.is_empty())
+                                                    .map(|s| s.to_string());
+                                                if !subj.is_empty() && !ally_set.contains(&subj) && seen.insert(subj.clone()) {
+                                                    raw_players.push((subj, agent, "Red".to_string(), lvl, incog, card));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if seen.is_empty() {
+                                    if let Ok(lp) = get_lockfile_path() {
+                                        if let Ok(content) = read_locked_file(&lp) {
+                                            let parts: Vec<&str> = content.trim().split(':').collect();
+                                            if parts.len() >= 4 {
+                                                let port = parts[2];
+                                                let pw = parts[3];
+                                                let auth = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("riot:{}", pw)));
+                                                if let Ok(lc) = reqwest::Client::builder()
+                                                    .danger_accept_invalid_certs(true)
+                                                    .timeout(std::time::Duration::from_secs(3))
+                                                    .build()
+                                                {
+                                                    let mut match_cids: Vec<String> = Vec::new();
+                                                    for conv_ep in [
+                                                        format!("https://127.0.0.1:{}/chat/v6/conversations/ares-coregame", port),
+                                                        format!("https://127.0.0.1:{}/chat/v6/conversations/ares-pregame", port),
+                                                        format!("https://127.0.0.1:{}/chat/v6/conversations", port),
+                                                    ] {
+                                                        if let Ok(cr) = lc.get(&conv_ep).header("Authorization", &auth).send().await {
+                                                            if let Ok(cjson) = cr.json::<Value>().await {
+                                                                if let Some(convs) = cjson["conversations"].as_array() {
+                                                                    for c in convs {
+                                                                        if let Some(cid) = c["cid"].as_str() {
+                                                                            let lower = cid.to_lowercase();
+                                                                            if (lower.contains("pregame")
+                                                                                || lower.contains("coregame")
+                                                                                || (lower.contains("@ares-") && !lower.contains("parties")))
+                                                                                && !match_cids.iter().any(|x| x == cid)
+                                                                            {
+                                                                                match_cids.push(cid.to_string());
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    for cid in &match_cids {
+                                                        if let Ok(pr) = lc
+                                                            .get(format!("https://127.0.0.1:{}/chat/v5/participants", port))
+                                                            .query(&[("cid", cid)])
+                                                            .header("Authorization", &auth)
+                                                            .send()
+                                                            .await
+                                                        {
+                                                            if let Ok(pjson) = pr.json::<Value>().await {
+                                                                if let Some(parr) = pjson["participants"].as_array() {
+                                                                    for item in parr {
+                                                                        let ep = item["puuid"].as_str().unwrap_or("").to_string();
+                                                                        if !ep.is_empty() && !ally_set.contains(&ep) && seen.insert(ep.clone()) {
+                                                                            raw_players.push((ep, None, "Red".to_string(), 0, false, None));
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    if seen.is_empty() {
+                                                        if let Ok(pr) = lc
+                                                            .get(format!("https://127.0.0.1:{}/chat/v5/participants", port))
+                                                            .header("Authorization", &auth)
+                                                            .send()
+                                                            .await
+                                                        {
+                                                            if let Ok(pjson) = pr.json::<Value>().await {
+                                                                if let Some(parr) = pjson["participants"].as_array() {
+                                                                    for item in parr {
+                                                                        let cid = item["cid"].as_str().unwrap_or("").to_lowercase();
+                                                                        let ep = item["puuid"].as_str().unwrap_or("").to_string();
+                                                                        if (cid.contains("pregame")
+                                                                            || cid.contains("coregame")
+                                                                            || (cid.contains("@ares-") && !cid.contains("parties")))
+                                                                            && !ep.is_empty()
+                                                                            && !ally_set.contains(&ep)
+                                                                            && seen.insert(ep.clone())
+                                                                        {
+                                                                            raw_players.push((ep, None, "Red".to_string(), 0, false, None));
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1574,6 +2045,8 @@ pub async fn fetch_live_match(
             phase,
             map_id,
             queue_id,
+            ally_score: None,
+            enemy_score: None,
             players: Vec::new(),
         });
     }
@@ -1602,7 +2075,7 @@ pub async fn fetch_live_match(
     }
 
     let mut handles = Vec::with_capacity(raw_players.len());
-    for (puuid, agent_id, team_id, level, incognito) in raw_players {
+    for (puuid, agent_id, team_id, level, incognito, player_card_id) in raw_players {
         let riot_id = if incognito {
             "Hidden".to_string()
         } else {
@@ -1618,7 +2091,33 @@ pub async fn fetch_live_match(
             let mut peak_tier = None;
             let mut peak_division = None;
 
-            if let Ok(mmr_resp) = c
+            static LIVE_MMR_CACHE: std::sync::OnceLock<
+                tokio::sync::Mutex<
+                    std::collections::HashMap<
+                        String,
+                        (std::time::Instant, String, u32, u32, Option<String>, Option<u32>),
+                    >,
+                >,
+            > = std::sync::OnceLock::new();
+            let cache = LIVE_MMR_CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+            let cached_mmr = {
+                let guard = cache.lock().await;
+                guard.get(&puuid).and_then(|(ts, rt, rd, r, pt, pd)| {
+                    if ts.elapsed().as_secs() < 120 {
+                        Some((rt.clone(), *rd, *r, pt.clone(), *pd))
+                    } else {
+                        None
+                    }
+                })
+            };
+
+            if let Some((rt, rd, r, pt, pd)) = cached_mmr {
+                rank_tier = rt;
+                rank_division = rd;
+                rr = r;
+                peak_tier = pt;
+                peak_division = pd;
+            } else if let Ok(mmr_resp) = c
                 .get(format!("{}/mmr/v1/players/{}", pd, puuid))
                 .headers(h.clone())
                 .timeout(std::time::Duration::from_secs(5))
@@ -1626,41 +2125,35 @@ pub async fn fetch_live_match(
                 .await
             {
                 if let Ok(mmr_json) = mmr_resp.json::<Value>().await {
-                    let mut best_tier_id = 0u32;
-                    let mut latest_tier_id = 0u32;
-                    let mut latest_rr = 0u32;
-
-                    if let Some(comp) = mmr_json["QueueSkills"]["competitive"]["SeasonalInfoBySeasonID"].as_object() {
-                        for (_sid, s_val) in comp {
-                            let tier = s_val["CompetitiveTier"].as_u64().unwrap_or(0) as u32;
-                            let r = s_val["RankedRating"].as_u64().unwrap_or(0) as u32;
-                            if tier > best_tier_id {
-                                best_tier_id = tier;
-                            }
-                            if tier > 0 {
-                                latest_tier_id = tier;
-                                latest_rr = r;
-                            }
-                        }
-                    }
-                    if let Some(lcu_tier) = mmr_json["LatestCompetitiveUpdate"]["TierAfterUpdate"].as_u64() {
-                        if lcu_tier > 0 {
-                            latest_tier_id = lcu_tier as u32;
-                            latest_rr = mmr_json["LatestCompetitiveUpdate"]["RankedRatingAfterUpdate"]
-                                .as_u64()
-                                .unwrap_or(latest_rr as u64) as u32;
-                        }
-                    }
-                    if latest_tier_id > 0 {
-                        let (t_name, t_div) = tier_id_to_rank(latest_tier_id);
+                    let active_act_id = get_season_context(&c, &h, &pd)
+                        .await
+                        .ok()
+                        .and_then(|(id, _)| id);
+                    let parsed = parse_mmr_ranks(&mmr_json, active_act_id.as_deref());
+                    if parsed.current_tier >= 3 {
+                        let (t_name, t_div) = tier_id_to_rank(parsed.current_tier);
                         rank_tier = t_name;
                         rank_division = t_div;
-                        rr = latest_rr;
+                        rr = parsed.current_rr;
                     }
-                    if best_tier_id > 0 {
-                        let (p_name, p_div) = tier_id_to_rank(best_tier_id);
+                    if parsed.peak_tier >= 3 {
+                        let (p_name, p_div) = tier_id_to_rank(parsed.peak_tier);
                         peak_tier = Some(p_name);
                         peak_division = Some(p_div);
+                    }
+                    if rank_tier != "Unranked" || peak_tier.is_some() {
+                        let mut guard = cache.lock().await;
+                        guard.insert(
+                            puuid.clone(),
+                            (
+                                std::time::Instant::now(),
+                                rank_tier.clone(),
+                                rank_division,
+                                rr,
+                                peak_tier.clone(),
+                                peak_division,
+                            ),
+                        );
                     }
                 }
             }
@@ -1677,6 +2170,8 @@ pub async fn fetch_live_match(
                 rr,
                 peak_tier,
                 peak_division,
+                party_id: None,
+                player_card_id,
             }
         }));
     }
@@ -1688,11 +2183,254 @@ pub async fn fetch_live_match(
         }
     }
 
+    // 4. Detect party groups:
+    // (a) Active own party from GLZ /parties/v1
+    if let Ok(pr) = client
+        .get(format!("{}/parties/v1/players/{}", glz_base, tokens.puuid))
+        .headers(headers.clone())
+        .timeout(std::time::Duration::from_secs(3))
+        .send()
+        .await
+    {
+        if let Ok(pj) = pr.json::<Value>().await {
+            if let Some(pid) = pj["CurrentPartyID"].as_str().filter(|s| !s.is_empty()) {
+                if let Ok(dr) = client
+                    .get(format!("{}/parties/v1/parties/{}", glz_base, pid))
+                    .headers(headers.clone())
+                    .timeout(std::time::Duration::from_secs(3))
+                    .send()
+                    .await
+                {
+                    if let Ok(dj) = dr.json::<Value>().await {
+                        let mems: std::collections::HashSet<String> = dj["Members"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|m| m["Subject"].as_str().map(|s| s.to_string()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if mems.len() > 1 {
+                            for p in &mut players {
+                                if mems.contains(&p.puuid) {
+                                    p.party_id = Some(pid.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // (b) Recent-match co-party detection for remaining players (especially Enemy Team)
+    static LIVE_RECENT_PARTY_CACHE: std::sync::OnceLock<
+        tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, std::collections::HashMap<String, String>)>>,
+    > = std::sync::OnceLock::new();
+    let party_cache = LIVE_RECENT_PARTY_CACHE
+        .get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+
+    let ungrouped_puuids: Vec<String> = players
+        .iter()
+        .filter(|p| p.party_id.is_none())
+        .map(|p| p.puuid.clone())
+        .collect();
+    if ungrouped_puuids.len() >= 2 {
+        let mut co_party_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let ungrouped_set: std::collections::HashSet<String> = ungrouped_puuids.iter().cloned().collect();
+        // Probe up to 4 ungrouped players' latest match to catch duos/trios on enemy team
+        let mut checked_matches: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for probe_puuid in ungrouped_puuids.iter().take(4) {
+            if co_party_map.contains_key(probe_puuid) {
+                continue;
+            }
+            if let Ok(mh_resp) = client
+                .get(format!(
+                    "{}/match-history/v1/history/{}?startIndex=0&endIndex=1",
+                    pd_base, probe_puuid
+                ))
+                .headers(headers.clone())
+                .timeout(std::time::Duration::from_secs(3))
+                .send()
+                .await
+            {
+                if let Ok(mh_json) = mh_resp.json::<Value>().await {
+                    if let Some(last_mid) = mh_json["History"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(|x| x["MatchID"].as_str())
+                    {
+                        if !checked_matches.insert(last_mid.to_string()) {
+                            continue;
+                        }
+                        let cached_map = {
+                            let guard = party_cache.lock().await;
+                            guard.get(last_mid).and_then(|(ts, m)| {
+                                if ts.elapsed().as_secs() < 180 {
+                                    Some(m.clone())
+                                } else {
+                                    None
+                                }
+                            })
+                        };
+                        let match_parties = if let Some(m) = cached_map {
+                            m
+                        } else {
+                            let mut m = std::collections::HashMap::new();
+                            if let Ok(md_resp) = client
+                                .get(format!("{}/match-details/v1/matches/{}", pd_base, last_mid))
+                                .headers(headers.clone())
+                                .timeout(std::time::Duration::from_secs(4))
+                                .send()
+                                .await
+                            {
+                                if let Ok(md_json) = md_resp.json::<Value>().await {
+                                    let q_prev = md_json["matchInfo"]["queueID"].as_str().unwrap_or("");
+                                    let is_custom = md_json["matchInfo"]["provisioningFlowID"].as_str() == Some("CustomGame");
+                                    if q_prev != "deathmatch" && !is_custom {
+                                        if let Some(mplayers) = md_json["players"].as_array() {
+                                            for mp in mplayers {
+                                                if let (Some(sub), Some(pid)) = (
+                                                    mp["subject"].as_str(),
+                                                    mp["partyId"].as_str(),
+                                                ) {
+                                                    if !pid.is_empty() {
+                                                        m.insert(sub.to_string(), pid.to_string());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let mut guard = party_cache.lock().await;
+                            guard.insert(last_mid.to_string(), (std::time::Instant::now(), m.clone()));
+                            m
+                        };
+
+                        // Count how many current ungrouped players on the SAME team share a partyId in that recent match
+                        let team_by_puuid: std::collections::HashMap<&str, &str> = players
+                            .iter()
+                            .map(|p| (p.puuid.as_str(), p.team_id.as_str()))
+                            .collect();
+                        let mut counts: std::collections::HashMap<(String, String), Vec<String>> = std::collections::HashMap::new();
+                        for (sub, pid) in &match_parties {
+                            if ungrouped_set.contains(sub) {
+                                if let Some(&tid) = team_by_puuid.get(sub.as_str()) {
+                                    counts
+                                        .entry((tid.to_string(), pid.clone()))
+                                        .or_default()
+                                        .push(sub.clone());
+                                }
+                            }
+                        }
+                        for ((_tid, pid), members) in counts {
+                            if members.len() >= 2 {
+                                for sub in members {
+                                    co_party_map.insert(sub, format!("recent-{}", pid));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for p in &mut players {
+            if p.party_id.is_none() {
+                if let Some(pid) = co_party_map.get(&p.puuid) {
+                    p.party_id = Some(pid.clone());
+                }
+            }
+        }
+    }
+
+    // 5. Read live round score from local Riot Client chat/v4/presences
+    let mut ally_score: Option<u32> = None;
+    let mut enemy_score: Option<u32> = None;
+    if phase == "ingame" {
+        if let Ok(lp) = get_lockfile_path() {
+            if let Ok(content) = read_locked_file(&lp) {
+                let parts: Vec<&str> = content.trim().split(':').collect();
+                if parts.len() >= 4 {
+                    let port = parts[2];
+                    let pw = parts[3];
+                    let auth = format!(
+                        "Basic {}",
+                        base64::engine::general_purpose::STANDARD.encode(format!("riot:{}", pw))
+                    );
+                    if let Ok(lc) = reqwest::Client::builder()
+                        .danger_accept_invalid_certs(true)
+                        .timeout(std::time::Duration::from_secs(2))
+                        .build()
+                    {
+                        if let Ok(pr) = lc
+                            .get(format!("https://127.0.0.1:{}/chat/v4/presences", port))
+                            .header("Authorization", auth)
+                            .send()
+                            .await
+                        {
+                            if let Ok(pjson) = pr.json::<Value>().await {
+                                if let Some(presences) = pjson["presences"].as_array() {
+                                    for item in presences {
+                                        if item["puuid"].as_str() == Some(tokens.puuid.as_str())
+                                            && item["product"].as_str() == Some("valorant")
+                                        {
+                                            if let Some(priv_b64) = item["private"].as_str() {
+                                                if let Ok(decoded) =
+                                                    base64::engine::general_purpose::STANDARD
+                                                        .decode(priv_b64)
+                                                {
+                                                    if let Ok(priv_json) =
+                                                        serde_json::from_slice::<Value>(&decoded)
+                                                    {
+                                                        let mpd = &priv_json["matchPresenceData"];
+                                                        let pyd = &priv_json["partyPresenceData"];
+                                                        ally_score = priv_json
+                                                            ["partyOwnerMatchScoreAllyTeam"]
+                                                            .as_u64()
+                                                            .or_else(|| {
+                                                                mpd["partyOwnerMatchScoreAllyTeam"]
+                                                                    .as_u64()
+                                                            })
+                                                            .or_else(|| {
+                                                                pyd["partyOwnerMatchScoreAllyTeam"]
+                                                                    .as_u64()
+                                                            })
+                                                            .map(|v| v as u32);
+                                                        enemy_score = priv_json
+                                                            ["partyOwnerMatchScoreEnemyTeam"]
+                                                            .as_u64()
+                                                            .or_else(|| {
+                                                                mpd["partyOwnerMatchScoreEnemyTeam"]
+                                                                    .as_u64()
+                                                            })
+                                                            .or_else(|| {
+                                                                pyd["partyOwnerMatchScoreEnemyTeam"]
+                                                                    .as_u64()
+                                                            })
+                                                            .map(|v| v as u32);
+                                                    }
+                                                }
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Ok(LiveMatchData {
         in_match: true,
         phase,
         map_id,
         queue_id,
+        ally_score,
+        enemy_score,
         players,
     })
 }
@@ -1720,6 +2458,10 @@ pub struct FetchedLoadoutData {
     pub owned_skin_level_ids: Vec<String>,
     #[serde(rename = "ownedChromaIds")]
     pub owned_chroma_ids: Vec<String>,
+    #[serde(default)]
+    pub sprays: Vec<String>,
+    #[serde(default)]
+    pub flexes: Vec<String>,
 }
 
 pub async fn fetch_account_loadout(
@@ -1837,12 +2579,25 @@ pub async fn fetch_account_loadout(
         }
     }
 
+    let mut sprays = Vec::new();
+    if let Some(arr) = json["Sprays"].as_array() {
+        for s in arr {
+            if let Some(id) = s["SprayID"].as_str() {
+                if !id.is_empty() && id != "00000000-0000-0000-0000-000000000000" {
+                    sprays.push(id.to_string());
+                }
+            }
+        }
+    }
+
     Ok(FetchedLoadoutData {
         player_card_id,
         player_title_id,
         guns,
         owned_skin_level_ids,
         owned_chroma_ids,
+        sprays,
+        flexes: Vec::new(),
     })
 }
 
@@ -1976,16 +2731,19 @@ pub async fn fetch_live_player_loadout(
         .map_err(|e| format!("Invalid live loadouts JSON: {}", e))?;
 
     let mut guns = Vec::new();
+    let mut sprays = Vec::new();
+    let mut flexes = Vec::new();
     if let Some(arr) = l_json["Loadouts"].as_array() {
         if let Some(entry) = arr.iter().find(|e| {
             e["Subject"].as_str() == Some(target_puuid)
                 || e["Loadout"]["Subject"].as_str() == Some(target_puuid)
         }) {
-            let items = if entry["Loadout"]["Items"].is_object() {
-                &entry["Loadout"]["Items"]
+            let loadout_obj = if entry["Loadout"].is_object() {
+                &entry["Loadout"]
             } else {
-                &entry["Items"]
+                entry
             };
+            let items = &loadout_obj["Items"];
             if let Some(obj) = items.as_object() {
                 for (gun_id, item_val) in obj {
                     let sockets = &item_val["Sockets"];
@@ -2010,6 +2768,30 @@ pub async fn fetch_live_player_loadout(
                     }
                 }
             }
+            if let Some(s_arr) = loadout_obj["Sprays"]["SpraySelections"].as_array() {
+                for s in s_arr {
+                    if let Some(sid) = s["SprayID"].as_str() {
+                        if !sid.is_empty()
+                            && sid != "00000000-0000-0000-0000-000000000000"
+                            && !sprays.iter().any(|x| x == sid)
+                        {
+                            sprays.push(sid.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(e_arr) = loadout_obj["Expressions"]["AESSelections"].as_array() {
+                for ex in e_arr {
+                    if let Some(aid) = ex["AssetID"].as_str() {
+                        if !aid.is_empty()
+                            && aid != "00000000-0000-0000-0000-000000000000"
+                            && !flexes.iter().any(|x| x == aid)
+                        {
+                            flexes.push(aid.to_string());
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2019,6 +2801,8 @@ pub async fn fetch_live_player_loadout(
         guns,
         owned_skin_level_ids: Vec::new(),
         owned_chroma_ids: Vec::new(),
+        sprays,
+        flexes,
     })
 }
 

@@ -10,6 +10,8 @@ export interface AccountRank {
   rr: number;       // 0-100
   peakTier?: RankTier;
   peakDivision?: number;
+  partyId?: string | null;
+  playerCardId?: string | null;
 }
 
 export interface AccountOverview {
@@ -132,6 +134,8 @@ export interface LiveMatchPlayer {
   rr: number;
   peakTier?: RankTier;
   peakDivision?: number;
+  partyId?: string | null;
+  playerCardId?: string | null;
 }
 
 export interface LiveMatchData {
@@ -139,6 +143,8 @@ export interface LiveMatchData {
   phase: "pregame" | "ingame" | "none";
   mapId: string;
   queueId: string;
+  allyScore?: number;
+  enemyScore?: number;
   players: LiveMatchPlayer[];
 }
 

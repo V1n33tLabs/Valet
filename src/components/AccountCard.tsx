@@ -493,7 +493,7 @@ export function AccountCard({
         onClick={() => setExpanded(!expanded)}
         className="w-full py-2 px-4 bg-black/40 hover:bg-black/60 border-t border-white/[0.06] flex items-center justify-center gap-1.5 text-[11px] font-semibold text-gray-400 hover:text-white transition-all cursor-pointer relative z-10"
       >
-        <span>{expanded ? "Collapse details" : "Wallet, Store & Accessories"}</span>
+        <span>{expanded ? "Collapse details" : "Account Overview"}</span>
         {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
       </button>
 
@@ -539,17 +539,6 @@ export function AccountCard({
                 }`}
               >
                 Accessories
-              </button>
-              <button
-                onClick={() => handleTabClick("matches")}
-                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                  activeTab === "matches"
-                    ? "bg-[#00f0d6]/15 text-[#00f0d6] border border-[#00f0d6]/30"
-                    : "text-gray-400 hover:text-gray-200"
-                }`}
-              >
-                <Swords size={11} />
-                <span>Matches</span>
               </button>
               {storeData?.nightMarket && (
                 <button

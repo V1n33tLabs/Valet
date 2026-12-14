@@ -216,11 +216,6 @@ export function App() {
           if (matchKey !== lastMatchKey) {
             lastMatchKey = matchKey;
             matchStartEpoch = Math.floor(Date.now() / 1000);
-            if (localStorage.getItem("valet_overlay_auto") === "1") {
-              invoke("toggle_live_overlay", {
-                alwaysOnTop: localStorage.getItem("valet_overlay_ontop") !== "0",
-              }).catch(() => {});
-            }
           }
           const mapAsset = await resolveMapAsset(lm.mapId);
           const selfPlayer = lm.players.find((p) => p.puuid === activeAccount.puuid);
@@ -518,6 +513,7 @@ export function App() {
                   onReorder={reorderAccounts}
                   onRelogin={() => setIsAddModalOpen(true)}
                   onUpdate={updateAccount}
+                  onNavigateDashboard={() => setView("dashboard")}
                 />
               )}
 

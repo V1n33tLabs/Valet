@@ -11,7 +11,7 @@ use uuid::Uuid;
 use riot_api::{
     BattlepassProgress, FetchedAccountData, FetchedLoadoutData, FetchedStoreData, LeaderboardData,
     LiveMatchData, MatchDetailsData, MatchHistoryEntry, PartyData, PlayerLookupResult,
-    RiotChatMessage, RiotFriend,
+    PlayerQuickStats, RiotChatMessage, RiotFriend,
 };
 use riot_client::{
     find_riot_client_exe, get_profiles_dir, has_saved_session, kill_riot_processes,
@@ -356,6 +356,20 @@ async fn lookup_player_by_riot_id(
 }
 
 #[tauri::command]
+async fn fetch_live_player_summary(
+    profile_id: Option<String>,
+    fallback_region: Option<String>,
+    target_puuid: String,
+) -> Result<PlayerQuickStats, String> {
+    riot_api::fetch_live_player_summary(
+        profile_id.as_deref(),
+        fallback_region.as_deref(),
+        &target_puuid,
+    )
+    .await
+}
+
+#[tauri::command]
 async fn fetch_leaderboard(
     profile_id: Option<String>,
     region: String,
@@ -622,6 +636,7 @@ pub fn run() {
             fetch_live_match,
             fetch_live_player_loadout,
             fetch_player_scout,
+            fetch_live_player_summary,
             fetch_player_rank_history,
             lookup_player_by_riot_id,
             fetch_account_loadout,

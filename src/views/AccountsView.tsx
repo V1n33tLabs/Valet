@@ -3,7 +3,6 @@ import { Search, Users, Sparkles, UserPlus } from "lucide-react";
 import { useState } from "react";
 import type { Account } from "../types/account";
 import { AccountCard } from "../components/AccountCard";
-import { AccountProfileModal } from "../components/AccountProfileModal";
 
 interface AccountsViewProps {
   accounts: Account[];
@@ -18,6 +17,7 @@ interface AccountsViewProps {
   onReorder: (fromId: string, toId: string) => void;
   onRelogin: () => void;
   onUpdate: (id: string, updates: Partial<Account>) => void;
+  onNavigateDashboard?: () => void;
 }
 
 export function AccountsView({
@@ -33,11 +33,11 @@ export function AccountsView({
   onReorder,
   onRelogin,
   onUpdate,
+  onNavigateDashboard,
 }: AccountsViewProps) {
   const [search, setSearch] = useState("");
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
-  const [profileAccount, setProfileAccount] = useState<Account | null>(null);
 
   const filtered = accounts.filter(
     (a) =>
@@ -107,8 +107,9 @@ export function AccountsView({
                   isActive={account.id === activeId}
                   onSelect={() => onSelect(account.id)}
                   onLaunch={() => {
-                    setProfileAccount(account);
+                    onSelect(account.id);
                     onLaunch(account.id);
+                    onNavigateDashboard?.();
                   }}
                   onRemove={() => onRemove(account.id)}
                   onRefresh={() => onRefresh(account.id)}
@@ -119,7 +120,10 @@ export function AccountsView({
                   onMoveNext={() => onMove(account.id, "next")}
                   onRelogin={onRelogin}
                   onUpdate={(updates) => onUpdate(account.id, updates)}
-                  onOpenProfile={() => setProfileAccount(account)}
+                  onOpenProfile={() => {
+                    onSelect(account.id);
+                    onNavigateDashboard?.();
+                  }}
                   isDragTarget={dragOverId === account.id && draggedId !== account.id}
                   onDragStart={() => setDraggedId(account.id)}
                   onDragOver={(e) => {
@@ -148,16 +152,6 @@ export function AccountsView({
           </div>
         )}
       </div>
-
-      <AccountProfileModal
-        account={profileAccount}
-        isActive={profileAccount?.id === activeId}
-        onClose={() => setProfileAccount(null)}
-        onLaunch={() => {
-          if (profileAccount) onLaunch(profileAccount.id);
-        }}
-        launching={launchingId === profileAccount?.id}
-      />
     </div>
   );
 }
