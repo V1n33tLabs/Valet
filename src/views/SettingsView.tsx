@@ -92,10 +92,10 @@ export function SettingsView({
     () => localStorage.getItem("valet_overlay_enabled") !== "0"
   );
   const [overlayShortcut, setOverlayShortcut] = useState(
-    () => localStorage.getItem("valet_overlay_shortcut") || "Alt+D"
+    () => localStorage.getItem("valet_overlay_shortcut") || "Alt+Shift+D"
   );
   const [shortcutInput, setShortcutInput] = useState(
-    () => localStorage.getItem("valet_overlay_shortcut") || "Alt+D"
+    () => localStorage.getItem("valet_overlay_shortcut") || "Alt+Shift+D"
   );
   const [shortcutSaved, setShortcutSaved] = useState(false);
   const [shortcutError, setShortcutError] = useState<string | null>(null);
@@ -196,7 +196,7 @@ export function SettingsView({
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
           <span>Preferences save automatically</span>
           <span className="text-gray-600">|</span>
-          <span className="font-mono">v3.0</span>
+          <span className="font-mono">v3.1</span>
         </div>
       </div>
 
@@ -993,7 +993,7 @@ export function SettingsView({
                   FOR VALORANT PLAYERS
                 </div>
                 <div className="text-2xl font-black text-white tracking-tight mt-0.5">
-                  VALET <span className="text-xs font-mono font-semibold text-gray-400 ml-1">v3.0</span>
+                  VALET <span className="text-xs font-mono font-semibold text-gray-400 ml-1">v3.1</span>
                 </div>
                 <div className="text-xs text-gray-400 mt-0.5">
                   Built for the little things around your game.
@@ -1047,7 +1047,7 @@ export function SettingsView({
                     <span>
                       {updateInfo.updateAvailable
                         ? `Update v${updateInfo.latestVersion} available.`
-                        : "You're up to date (v3.0)."}
+                        : "You're up to date (v3.1)."}
                     </span>
                   </div>
                   {updateInfo.updateAvailable && (updateInfo.releaseUrl || updateInfo.downloadUrl) && (

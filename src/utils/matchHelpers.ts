@@ -1,3 +1,24 @@
+export function formatQueueName(queueId?: string | null): string {
+  const q = (queueId || "").trim().toLowerCase();
+  const MAP: Record<string, string> = {
+    competitive: "Competitive",
+    unrated: "Unrated",
+    swiftplay: "Swiftplay",
+    spikerush: "Spike Rush",
+    deathmatch: "Deathmatch",
+    ggteam: "Escalation",
+    hurm: "Team Deathmatch",
+    premier: "Premier",
+    onefa: "Replication",
+    snowball: "Snowball Fight",
+    custom: "Custom Game",
+    customgame: "Custom Game",
+    "": "Custom Game",
+  };
+  if (MAP[q]) return MAP[q];
+  return q.charAt(0).toUpperCase() + q.slice(1);
+}
+
 export interface ResolvedAgent {
   name: string;
   iconUrl: string | null;

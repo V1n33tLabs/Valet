@@ -22,7 +22,7 @@ import {
   loadDiscordRpcSettings,
 } from "./views/CompanionExtrasViews";
 import type { LiveMatchData, PartyData } from "./types/account";
-import { resolveAgent, resolveMapAsset } from "./utils/matchHelpers";
+import { formatQueueName, resolveAgent, resolveMapAsset } from "./utils/matchHelpers";
 import { getRankIconUrl, getRankLabel } from "./utils/rankHelpers";
 import { SettingsView } from "./views/SettingsView";
 import { AddAccountModal } from "./components/AddAccountModal";
@@ -220,7 +220,7 @@ export function App() {
           const mapAsset = await resolveMapAsset(lm.mapId);
           const selfPlayer = lm.players.find((p) => p.puuid === activeAccount.puuid);
           const agent = selfPlayer?.agentId ? await resolveAgent(selfPlayer.agentId) : null;
-          const modeLabel = lm.queueId ? lm.queueId.charAt(0).toUpperCase() + lm.queueId.slice(1) : "VALORANT";
+          const modeLabel = formatQueueName(lm.queueId);
           const details =
             lm.phase === "pregame"
               ? `Agent Select • ${mapAsset.name}`
@@ -270,18 +270,38 @@ export function App() {
           return;
         }
 
-        const party = await invoke<PartyData>("fetch_party", {
+        const party = await invoke<PartyData>("fetch_party_lobby", {
           profileId: activeAccount.profileId,
           fallbackRegion: activeAccount.region ?? null,
         }).catch(() => null);
 
-        const inQueue = party?.state === "MATCHMAKING";
-        const qName = party?.queueId
-          ? party.queueId.charAt(0).toUpperCase() + party.queueId.slice(1)
-          : "Competitive";
+        if (!party) {
+          const browseState = [
+            cfg.rank ? rankLabel : null,
+            cfg.accountLevel && level > 0 ? `Lvl ${level}` : null,
+            "VALORANT Companion",
+          ]
+            .filter(Boolean)
+            .join(" • ");
+
+          await invoke("set_discord_presence", {
+            enabled: true,
+            details: "Browsing Valet",
+            state: browseState || "Using Valet",
+            largeImage: null,
+            largeText: "Valet",
+            smallImage: cfg.rank ? rankIcon : null,
+            smallText: rankLabel,
+            startTimestamp: null,
+          }).catch(() => {});
+          return;
+        }
+
+        const inQueue = party.state === "MATCHMAKING";
+        const qName = formatQueueName(party.queueId);
         const details = inQueue ? `In Queue${cfg.gameMode ? ` • ${qName}` : ""}` : "In Lobby";
         const partyText =
-          party && party.members.length > 1 ? `Party (${party.members.length}/5)` : "Solo";
+          party.members.length > 1 ? `Party (${party.members.length}/5)` : "Solo";
         const state = [
           cfg.rank ? rankLabel : null,
           cfg.peakRank ? `Peak: ${peakTier}` : null,

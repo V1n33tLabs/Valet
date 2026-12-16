@@ -13,7 +13,6 @@ pub fn toggle_overlay_window(app: &AppHandle, always_on_top: bool) -> Result<boo
         } else {
             let _ = existing.set_always_on_top(always_on_top);
             let _ = existing.show();
-            let _ = existing.set_focus();
             let _ = app.emit("overlay-visibility-changed", true);
             return Ok(true);
         }
@@ -25,11 +24,12 @@ pub fn toggle_overlay_window(app: &AppHandle, always_on_top: bool) -> Result<boo
         WebviewUrl::App("index.html?mode=overlay".into()),
     )
     .title("VALET Live Overlay")
-    .inner_size(440.0, 560.0)
+    .inner_size(450.0, 680.0)
     .decorations(false)
     .transparent(true)
     .always_on_top(always_on_top)
     .skip_taskbar(true)
+    .focused(false)
     .resizable(true)
     .build()
     .map_err(|e| format!("Failed to open overlay: {}", e))?;

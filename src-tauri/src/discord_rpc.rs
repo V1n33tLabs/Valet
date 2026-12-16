@@ -132,7 +132,7 @@ pub fn set_discord_presence(
     }
     activity.insert(
         "buttons".to_string(),
-        json!([{ "label": "Get Valet", "url": "https://github.com/V1n33tLabs/Valet" }]),
+        json!([{ "label": "Download Valet", "url": "https://github.com/V1n33tLabs/Valet/releases" }]),
     );
 
     let nonce = std::time::SystemTime::now()
