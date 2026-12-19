@@ -73,7 +73,7 @@ export function App() {
     setDownloadingUpdate(true);
     try {
       await invoke("download_and_install_update", { url: update.downloadUrl });
-      showToast("Installer launched! Follow the setup wizard to finish updating.");
+      showToast("Update downloaded. Valet will now restart to finish updating.");
     } catch {
       if (update.releaseUrl) openUrl(update.releaseUrl);
     } finally {
