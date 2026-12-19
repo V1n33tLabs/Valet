@@ -10,6 +10,7 @@ export interface UpdateInfo {
   currentVersion: string;
   latestVersion: string | null;
   downloadUrl: string | null;
+  downloadSha256: string | null;
   releaseUrl: string | null;
   error: string | null;
   dismissed: boolean;
@@ -43,6 +44,7 @@ export function useUpdateChecker() {
     currentVersion: "",
     latestVersion: null,
     downloadUrl: null,
+    downloadSha256: null,
     releaseUrl: null,
     error: null,
     dismissed: false,
@@ -75,19 +77,27 @@ export function useUpdateChecker() {
       const latest = tag.replace(/^v/i, "");
       const newer = latest && current ? isNewerVersion(latest, current) : false;
 
-      const assets: Array<{ name: string; browser_download_url: string }> =
-        Array.isArray(data.assets) ? data.assets : [];
+      const assets: Array<{
+        name: string;
+        browser_download_url: string;
+        digest?: string | null;
+      }> = Array.isArray(data.assets) ? data.assets : [];
+      const shaOf = (a: { digest?: string | null }): string | null => {
+        const d = (a.digest ?? "").trim().toLowerCase();
+        const hex = d.startsWith("sha256:") ? d.slice(7) : "";
+        return /^[0-9a-f]{64}$/.test(hex) ? hex : null;
+      };
       const exeAsset = assets.find(
-        (a) => a.name.toLowerCase() === "valet.exe"
+        (a) => a.name.toLowerCase() === "valet.exe" && shaOf(a) !== null
       );
-      const setupAsset = assets.find((a) =>
-        a.name.toLowerCase().endsWith("-setup.exe")
+      const setupAsset = assets.find(
+        (a) => a.name.toLowerCase().endsWith("-setup.exe") && shaOf(a) !== null
       );
+      const chosen = exeAsset ?? setupAsset ?? null;
+      const downloadSha256 = chosen ? shaOf(chosen) : null;
+      // Only offer in-app install when GitHub publishes a SHA-256 for the asset.
       const downloadUrl =
-        exeAsset?.browser_download_url ??
-        setupAsset?.browser_download_url ??
-        data.html_url ??
-        null;
+        chosen && downloadSha256 ? chosen.browser_download_url : null;
 
       setState({
         checking: false,
@@ -95,6 +105,7 @@ export function useUpdateChecker() {
         currentVersion: current,
         latestVersion: latest || null,
         downloadUrl,
+        downloadSha256,
         releaseUrl: data.html_url ?? null,
         error: null,
         dismissed: false,
