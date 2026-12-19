@@ -400,24 +400,7 @@ async fn fetch_region_and_shard(
     client_version: &str,
     fallback_region: Option<&str>,
 ) -> (String, String) {
-    // 1. Decode JWT payload (base64 URL-safe, no padding) and read `dat.r` without network calls
-    if let Some(payload_b64) = access_token.split('.').nth(1) {
-        if let Ok(decoded) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload_b64) {
-            if let Ok(json) = serde_json::from_slice::<Value>(&decoded) {
-                if let Some(r) = json["dat"]["r"].as_str() {
-                    let norm = r.trim().to_ascii_lowercase();
-                    if !norm.is_empty() {
-                        let mapped = match norm.as_str() {
-                            "latam" | "br" => "na",
-                            other => other,
-                        };
-                        return region_to_display(mapped);
-                    }
-                }
-            }
-        }
-    }
-
+    // 1. Prefer Riot's VALORANT geo affinity (exact VALORANT shard, unlike JWT `dat.r` which can be the Riot account region like BR1)
     if let Some(idt) = id_token {
         if let Ok(resp) = client
             .put("https://riot-geo.pas.si.riotgames.com/pas/v1/product/valorant")
@@ -435,7 +418,7 @@ async fn fetch_region_and_shard(
         }
     }
 
-    // Fallback: probe account-xp across shards and pick the shard with actual level/XP progress
+    // 2. Fallback: probe account-xp across shards and pick the shard with actual level/XP progress
     for shard in ["ap", "na", "eu", "kr"] {
         if let Ok(resp) = client
             .get(format!("https://pd.{}.a.pvp.net/account-xp/v1/players/{}", shard, puuid))
@@ -452,6 +435,23 @@ async fn fetch_region_and_shard(
                 let xp = json["Progress"]["XP"].as_u64().unwrap_or(0);
                 if lvl > 1 || xp > 0 {
                     return region_to_display(shard);
+                }
+            }
+        }
+    }
+
+    // 3. Last resort: decode JWT `dat.r` only if it matches a known VALORANT shard
+    if let Some(payload_b64) = access_token.split('.').nth(1) {
+        if let Ok(decoded) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload_b64) {
+            if let Ok(json) = serde_json::from_slice::<Value>(&decoded) {
+                if let Some(r) = json["dat"]["r"].as_str() {
+                    let norm = r.trim().to_ascii_lowercase();
+                    match norm.as_str() {
+                        "ap" | "na" | "eu" | "kr" | "latam" | "br" => {
+                            return region_to_display(&norm);
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
