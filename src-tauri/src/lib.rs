@@ -515,8 +515,8 @@ async fn download_and_install_update(app: AppHandle, url: String) -> Result<(), 
 
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Could not locate current executable: {}", e))?;
-    let current_str = current_exe.to_string_lossy().trim_start_matches(r"\\?").to_string();
-    let temp_str = temp_path.to_string_lossy().trim_start_matches(r"\\?").to_string();
+    let current_str = current_exe.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    let temp_str = temp_path.to_string_lossy().trim_start_matches(r"\\?\").to_string();
 
     #[cfg(target_os = "windows")]
     {
@@ -533,7 +533,7 @@ async fn download_and_install_update(app: AppHandle, url: String) -> Result<(), 
         fs::write(&bat_path, bat_content)
             .map_err(|e| format!("Failed to write updater script: {}", e))?;
 
-        let bat_str = bat_path.to_string_lossy().trim_start_matches(r"\\?").to_string();
+        let bat_str = bat_path.to_string_lossy().trim_start_matches(r"\\?\").to_string();
         Command::new("cmd")
             .args(["/C", &bat_str])
             .creation_flags(CREATE_NO_WINDOW)
