@@ -163,7 +163,146 @@ pub fn has_saved_session() -> bool {
     has_persisted_auth(&content)
 }
 
-/// Copies the current RiotGamesPrivateSettings.yaml into a profile folder
+#[cfg(windows)]
+fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
+
+    if data.is_empty() {
+        return Err("Cannot encrypt an empty session.".to_string());
+    }
+
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
+
+    let ok = unsafe {
+        CryptProtectData(
+            &in_blob,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            &mut out_blob,
+        )
+    };
+
+    if ok == 0 || out_blob.pbData.is_null() {
+        if !out_blob.pbData.is_null() {
+            unsafe { LocalFree(out_blob.pbData as *mut _) };
+        }
+        return Err("Failed to encrypt saved session.".to_string());
+    }
+
+    let encrypted = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    unsafe { LocalFree(out_blob.pbData as *mut _) };
+    Ok(encrypted)
+}
+
+#[cfg(windows)]
+fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+    use std::ptr;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+
+    if data.is_empty() {
+        return Err("Could not decrypt the saved session for this Windows user. Remove the account and add it again.".to_string());
+    }
+
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
+
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            &mut out_blob,
+        )
+    };
+
+    if ok == 0 || out_blob.pbData.is_null() {
+        if !out_blob.pbData.is_null() {
+            unsafe { LocalFree(out_blob.pbData as *mut _) };
+        }
+        return Err("Could not decrypt the saved session for this Windows user. Remove the account and add it again.".to_string());
+    }
+
+    let decrypted = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    unsafe { LocalFree(out_blob.pbData as *mut _) };
+    Ok(decrypted)
+}
+
+#[cfg(not(windows))]
+fn dpapi_protect(_data: &[u8]) -> Result<Vec<u8>, String> {
+    Err("Session encryption is only available on Windows.".to_string())
+}
+
+#[cfg(not(windows))]
+fn dpapi_unprotect(_data: &[u8]) -> Result<Vec<u8>, String> {
+    Err("Session encryption is only available on Windows.".to_string())
+}
+
+/// Encrypts and saves a profile's Riot session YAML using Windows DPAPI.
+pub fn save_profile_session(profile_id: &str, yaml: &str) -> Result<(), String> {
+    if yaml.is_empty() {
+        return Err("Cannot save an empty session.".to_string());
+    }
+    let encrypted = dpapi_protect(yaml.as_bytes())?;
+    let profile_dir = get_profiles_dir()?.join(profile_id);
+    fs::create_dir_all(&profile_dir).map_err(|e| format!("Failed to create profile dir: {}", e))?;
+    let enc_path = profile_dir.join("session.enc");
+    fs::write(&enc_path, encrypted).map_err(|e| format!("Failed to save encrypted session: {}", e))?;
+
+    let legacy_path = profile_dir.join("RiotGamesPrivateSettings.yaml");
+    if legacy_path.exists() {
+        let _ = fs::remove_file(&legacy_path);
+    }
+    Ok(())
+}
+
+/// Loads and decrypts a profile's Riot session YAML, auto-migrating legacy plain YAML files.
+pub fn load_profile_session(profile_id: &str) -> Result<String, String> {
+    let profile_dir = get_profiles_dir()?.join(profile_id);
+    let enc_path = profile_dir.join("session.enc");
+    let legacy_path = profile_dir.join("RiotGamesPrivateSettings.yaml");
+
+    if enc_path.exists() {
+        let raw = fs::read(&enc_path)
+            .map_err(|_| "Could not read the saved session for this account.".to_string())?;
+        let decrypted = dpapi_unprotect(&raw)?;
+        return String::from_utf8(decrypted).map_err(|_| {
+            "Could not decrypt the saved session for this Windows user. Remove the account and add it again.".to_string()
+        });
+    }
+
+    if legacy_path.exists() {
+        let yaml = fs::read_to_string(&legacy_path)
+            .map_err(|_| "Could not read the saved session for this account.".to_string())?;
+        save_profile_session(profile_id, &yaml)?;
+        return Ok(yaml);
+    }
+
+    Err("No saved session for this account. Re-capture or sign in again.".to_string())
+}
+
+/// Copies the current RiotGamesPrivateSettings.yaml into a profile folder (DPAPI-encrypted)
 pub fn snapshot_current_session(profile_id: &str) -> Result<(), String> {
     let src = get_private_settings_path()?;
     if !src.exists() {
@@ -176,30 +315,20 @@ pub fn snapshot_current_session(profile_id: &str) -> Result<(), String> {
         return Err("Not signed in yet (or 'Stay signed in' wasn't checked).".to_string());
     }
 
-    let profile_dir = get_profiles_dir()?.join(profile_id);
-    fs::create_dir_all(&profile_dir).map_err(|e| format!("Failed to create profile dir: {}", e))?;
-    let dest = profile_dir.join("RiotGamesPrivateSettings.yaml");
-    fs::write(&dest, content).map_err(|e| format!("Failed to save session snapshot: {}", e))?;
-
+    save_profile_session(profile_id, &content)?;
     Ok(())
 }
 
 /// Restores a profile's RiotGamesPrivateSettings.yaml into Riot Client Data dir
 pub fn restore_profile_session(profile_id: &str) -> Result<(), String> {
-    let profile_yaml = get_profiles_dir()?
-        .join(profile_id)
-        .join("RiotGamesPrivateSettings.yaml");
-
-    if !profile_yaml.exists() {
-        return Err("No saved session file for this account. Re-capture or sign in again.".to_string());
-    }
+    let yaml = load_profile_session(profile_id)?;
 
     let dest = get_private_settings_path()?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to ensure Riot Data dir: {}", e))?;
     }
 
-    fs::copy(&profile_yaml, &dest)
+    fs::write(&dest, yaml)
         .map_err(|e| format!("Failed to swap Riot session file: {}", e))?;
     Ok(())
 }

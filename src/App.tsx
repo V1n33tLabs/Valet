@@ -69,12 +69,19 @@ export function App() {
   };
 
   const handleInstallUpdate = async () => {
-    if (!update.downloadUrl || downloadingUpdate) return;
+    if (!update.downloadUrl || !update.downloadSha256 || downloadingUpdate) return;
     setDownloadingUpdate(true);
     try {
-      await invoke("download_and_install_update", { url: update.downloadUrl });
+      await invoke("download_and_install_update", {
+        url: update.downloadUrl,
+        expectedSha256: update.downloadSha256,
+      });
       showToast("Update downloaded. Valet will now restart to finish updating.");
-    } catch {
+    } catch (err) {
+      showToast(
+        typeof err === "string" ? err : "Could not install the update automatically.",
+        true
+      );
       if (update.releaseUrl) openUrl(update.releaseUrl);
     } finally {
       setDownloadingUpdate(false);
@@ -199,10 +206,7 @@ export function App() {
       }
 
       try {
-        const lm = await invoke<LiveMatchData>("fetch_live_match", {
-          profileId: activeAccount.profileId,
-          fallbackRegion: activeAccount.region ?? null,
-        }).catch(() => null);
+        const valRunning = await invoke<boolean>("is_valorant_running").catch(() => false);
 
         const rankTier = activeAccount.overview?.rank?.tier ?? "Unranked";
         const rankDiv = activeAccount.overview?.rank?.division ?? 0;
@@ -210,6 +214,39 @@ export function App() {
         const level = activeAccount.overview?.level ?? 0;
         const rankLabel = getRankLabel(rankTier, rankDiv);
         const rankIcon = rankTier !== "Unranked" ? getRankIconUrl(rankTier, rankDiv) : null;
+
+        if (!valRunning) {
+          lastMatchKey = "";
+          matchStartEpoch = null;
+          if (!cfg.showInLobby) {
+            await invoke("set_discord_presence", { enabled: false, details: "", state: "" }).catch(() => {});
+            return;
+          }
+          const browseState = [
+            cfg.rank ? rankLabel : null,
+            cfg.accountLevel && level > 0 ? `Lvl ${level}` : null,
+            "VALORANT Companion",
+          ]
+            .filter(Boolean)
+            .join(" • ");
+
+          await invoke("set_discord_presence", {
+            enabled: true,
+            details: "Browsing Valet",
+            state: browseState || "Using Valet",
+            largeImage: null,
+            largeText: "Valet",
+            smallImage: cfg.rank ? rankIcon : null,
+            smallText: rankLabel,
+            startTimestamp: null,
+          }).catch(() => {});
+          return;
+        }
+
+        const lm = await invoke<LiveMatchData>("fetch_live_match", {
+          profileId: activeAccount.profileId,
+          fallbackRegion: activeAccount.region ?? null,
+        }).catch(() => null);
 
         if (lm && lm.phase !== "none") {
           const matchKey = `${lm.phase}-${lm.mapId}`;
@@ -221,10 +258,14 @@ export function App() {
           const selfPlayer = lm.players.find((p) => p.puuid === activeAccount.puuid);
           const agent = selfPlayer?.agentId ? await resolveAgent(selfPlayer.agentId) : null;
           const modeLabel = formatQueueName(lm.queueId);
+          const scoreStr =
+            lm.phase === "ingame" && lm.allyScore != null && lm.enemyScore != null
+              ? ` (${lm.allyScore} - ${lm.enemyScore})`
+              : "";
           const details =
             lm.phase === "pregame"
               ? `Agent Select • ${mapAsset.name}`
-              : `${cfg.gameMode ? modeLabel : "In Match"} • ${mapAsset.name}`;
+              : `${cfg.gameMode ? modeLabel : "In Match"} • ${mapAsset.name}${scoreStr}`;
 
           const state = [
             cfg.rank ? rankLabel : null,
@@ -329,9 +370,13 @@ export function App() {
     syncDiscordPresence();
     const timer = setInterval(syncDiscordPresence, 15000);
     window.addEventListener("valet-discord-settings-changed", syncDiscordPresence);
+    window.addEventListener("focus", syncDiscordPresence);
+    document.addEventListener("visibilitychange", syncDiscordPresence);
     return () => {
       clearInterval(timer);
       window.removeEventListener("valet-discord-settings-changed", syncDiscordPresence);
+      window.removeEventListener("focus", syncDiscordPresence);
+      document.removeEventListener("visibilitychange", syncDiscordPresence);
     };
   }, [activeAccount?.id, activeAccount?.profileId, activeAccount?.overview?.level]);
 

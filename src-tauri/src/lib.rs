@@ -5,7 +5,11 @@ mod riot_client;
 
 use std::fs;
 use std::process::Command;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 use uuid::Uuid;
 
 use riot_api::{
@@ -485,9 +489,24 @@ async fn open_redeem_window(app: AppHandle, profile_id: String, account_name: St
     Ok(())
 }
 
-/// Downloads the new Valet.exe to %TEMP%, replaces the current executable in-place, and relaunches
+/// Downloads the new Valet.exe to %TEMP%, verifies it, replaces the current executable in-place, and relaunches
 #[tauri::command]
-async fn download_and_install_update(app: AppHandle, url: String) -> Result<(), String> {
+async fn download_and_install_update(
+    app: AppHandle,
+    url: String,
+    expected_sha256: String,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+
+    let expected = expected_sha256.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Invalid update checksum. Download it from the releases page.".to_string());
+    }
+
+    if !url.starts_with("https://github.com/V1n33tLabs/Valet/releases/download/") {
+        return Err("Update URL is not an official Valet release.".to_string());
+    }
+
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
         .build()
@@ -509,12 +528,37 @@ async fn download_and_install_update(app: AppHandle, url: String) -> Result<(), 
         .await
         .map_err(|e| format!("Failed to read update bytes: {}", e))?;
 
+    let digest = Sha256::digest(&bytes);
+    let mut actual = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut actual, "{:02x}", b);
+    }
+
+    if bytes.len() < 1_000_000
+        || bytes.len() > 100_000_000
+        || !bytes.starts_with(b"MZ")
+        || actual != expected
+    {
+        return Err("Update file failed verification. Download it from the releases page.".to_string());
+    }
+
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Could not locate current executable: {}", e))?;
+    let current_dir = current_exe
+        .parent()
+        .ok_or_else(|| "Valet cannot update itself in this folder. Please download the new version from the releases page.".to_string())?;
+
+    let probe_path = current_dir.join(".valet_write_test");
+    if fs::write(&probe_path, b"test").is_err() {
+        return Err("Valet cannot update itself in this folder. Please download the new version from the releases page.".to_string());
+    }
+    let _ = fs::remove_file(&probe_path);
+
     let temp_path = std::env::temp_dir().join("Valet_new.exe");
     fs::write(&temp_path, &bytes)
         .map_err(|e| format!("Failed to write update: {}", e))?;
 
-    let current_exe = std::env::current_exe()
-        .map_err(|e| format!("Could not locate current executable: {}", e))?;
     let current_str = current_exe.to_string_lossy().trim_start_matches(r"\\?\").to_string();
     let temp_str = temp_path.to_string_lossy().trim_start_matches(r"\\?\").to_string();
 
@@ -581,6 +625,23 @@ async fn set_discord_presence(
 }
 
 #[tauri::command]
+fn is_valorant_running() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq VALORANT-Win64-Shipping.exe", "/FO", "CSV", "/NH"])
+            .creation_flags(0x08000000)
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return text.to_ascii_lowercase().contains("valorant-win64-shipping.exe");
+        }
+    }
+    false
+}
+
+#[tauri::command]
 async fn toggle_live_overlay(app: AppHandle, always_on_top: bool) -> Result<bool, String> {
     overlay_hotkey::toggle_overlay_window(&app, always_on_top)
 }
@@ -621,12 +682,62 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            let show_item = MenuItem::with_id(app, "show", "Open Valet", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .tooltip("Valet")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.unminimize();
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app);
+
             let _ = overlay_hotkey::set_overlay_hotkey(
                 app.handle().clone(),
                 "Alt+Shift+D".to_string(),
                 true,
             );
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             detect_riot_client_path,
@@ -653,6 +764,7 @@ pub fn run() {
             set_overlay_hotkey,
             set_overlay_always_on_top,
             close_live_overlay,
+            is_valorant_running,
             fetch_riot_friends,
             fetch_friend_requests,
             respond_friend_request,

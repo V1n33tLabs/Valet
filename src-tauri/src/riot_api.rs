@@ -5,7 +5,7 @@ use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::riot_client::{extract_cookies_from_yaml, get_lockfile_path, get_profiles_dir};
+use crate::riot_client::{extract_cookies_from_yaml, get_lockfile_path, load_profile_session};
 
 const CLIENT_PLATFORM: &str = "ew0KCSJwbGF0Zm9ybVR5cGUiOiAiUEMiLA0KCSJwbGF0Zm9ybU9TIjogIldpbmRvd3MiLA0KCSJwbGF0Zm9ybU9TVmVyc2lvbiI6ICIxMC4wLjE5MDQyLjEuMjU2LjY0Yml0IiwNCgkicGxhdGZvcm1DaGlwc2V0IjogIlVua25vd24iDQp9";
 
@@ -195,13 +195,7 @@ fn read_locked_file(path: &std::path::PathBuf) -> Result<String, String> {
 /// Get tokens from a saved profile's YAML file using refresh_token exchange.
 /// Used when Riot Client is NOT running but we have a saved refresh_token.
 pub async fn get_tokens_from_profile(profile_id: &str) -> Result<RiotTokens, String> {
-    let profile_yaml = get_profiles_dir()?
-        .join(profile_id)
-        .join("RiotGamesPrivateSettings.yaml");
-    if !profile_yaml.exists() {
-        return Err("No saved session for this account. Please re-add it.".to_string());
-    }
-    let yaml = fs::read_to_string(&profile_yaml).map_err(|e| e.to_string())?;
+    let yaml = load_profile_session(profile_id)?;
 
     // Try modern 2026+ refresh_token from psl.authorization.riot-client.refresh_token
     if let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&yaml) {
@@ -406,6 +400,24 @@ async fn fetch_region_and_shard(
     client_version: &str,
     fallback_region: Option<&str>,
 ) -> (String, String) {
+    // 1. Decode JWT payload (base64 URL-safe, no padding) and read `dat.r` without network calls
+    if let Some(payload_b64) = access_token.split('.').nth(1) {
+        if let Ok(decoded) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload_b64) {
+            if let Ok(json) = serde_json::from_slice::<Value>(&decoded) {
+                if let Some(r) = json["dat"]["r"].as_str() {
+                    let norm = r.trim().to_ascii_lowercase();
+                    if !norm.is_empty() {
+                        let mapped = match norm.as_str() {
+                            "latam" | "br" => "na",
+                            other => other,
+                        };
+                        return region_to_display(mapped);
+                    }
+                }
+            }
+        }
+    }
+
     if let Some(idt) = id_token {
         if let Ok(resp) = client
             .put("https://riot-geo.pas.si.riotgames.com/pas/v1/product/valorant")
@@ -2068,19 +2080,66 @@ pub async fn fetch_live_match(
                     item["GameName"].as_str(),
                     item["TagLine"].as_str(),
                 ) {
-                    name_map.insert(sub.to_string(), format!("{}#{}", gn, tl));
+                    if !gn.trim().is_empty() {
+                        name_map.insert(sub.to_string(), format!("{}#{}", gn, tl));
+                    }
                 }
+            }
+        }
+    }
+
+    // Fallback for any player whose name was omitted by name-service/v2/players
+    let missing_puuids: Vec<String> = raw_players
+        .iter()
+        .map(|p| p.0.clone())
+        .filter(|p| !name_map.contains_key(p))
+        .collect();
+    if !missing_puuids.is_empty() {
+        let mut f_handles = Vec::with_capacity(missing_puuids.len());
+        for m_puuid in missing_puuids {
+            let c = client.clone();
+            let h = headers.clone();
+            let pd = pd_base.clone();
+            f_handles.push(tokio::spawn(async move {
+                let hr = c
+                    .get(format!("{}/match-history/v1/history/{}?startIndex=0&endIndex=1", pd, m_puuid))
+                    .headers(h.clone())
+                    .timeout(std::time::Duration::from_secs(4))
+                    .send()
+                    .await
+                    .ok()?;
+                let hj: Value = hr.json().await.ok()?;
+                let mid = hj["History"].as_array()?.first()?["MatchID"].as_str()?;
+                let mr = c
+                    .get(format!("{}/match-details/v1/matches/{}", pd, mid))
+                    .headers(h)
+                    .timeout(std::time::Duration::from_secs(4))
+                    .send()
+                    .await
+                    .ok()?;
+                let mj: Value = mr.json().await.ok()?;
+                let pl = mj["players"].as_array()?.iter().find(|p| p["subject"].as_str() == Some(m_puuid.as_str()))?;
+                let gn = pl["gameName"].as_str()?.trim();
+                let tl = pl["tagLine"].as_str().unwrap_or("");
+                if gn.is_empty() {
+                    return None;
+                }
+                Some((m_puuid, format!("{}#{}", gn, tl)))
+            }));
+        }
+        for fh in f_handles {
+            if let Ok(Some((p, full))) = fh.await {
+                name_map.insert(p, full);
             }
         }
     }
 
     let mut handles = Vec::with_capacity(raw_players.len());
     for (puuid, agent_id, team_id, level, incognito, player_card_id) in raw_players {
-        let riot_id = if incognito {
-            "Hidden".to_string()
-        } else {
-            name_map.get(&puuid).cloned().unwrap_or_else(|| "Player".to_string())
-        };
+        let riot_id = name_map
+            .get(&puuid)
+            .cloned()
+            .unwrap_or_else(|| "Player".to_string());
         let c = client.clone();
         let h = headers.clone();
         let pd = pd_base.clone();
@@ -3445,7 +3504,8 @@ pub async fn fetch_party_lobby(
 
     for m in raw_members {
         let puuid = m["Subject"].as_str().unwrap_or("").to_string();
-        let is_leader = m["IsModerator"].as_bool().unwrap_or(false);
+        let is_leader = m["IsOwner"].as_bool().unwrap_or(false)
+            || m["IsModerator"].as_bool().unwrap_or(false);
         if puuid == tokens.puuid {
             is_self_leader = is_leader;
         }
@@ -3538,7 +3598,7 @@ pub async fn party_action(
         }
         "start_queue" => {
             client
-                .post(format!("{}/parties/v1/parties/{}/matchmaking/start", glz_base, party_id))
+                .post(format!("{}/parties/v1/parties/{}/matchmaking/join", glz_base, party_id))
                 .headers(headers)
                 .json(&serde_json::json!({}))
                 .send()

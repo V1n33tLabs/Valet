@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { MapPin, ArrowLeft, ChevronLeft, ChevronRight, Image as ImageIcon, Film } from "lucide-react";
+import { mapLineupAbilityName } from "../utils/matchHelpers";
 
 interface AgentMeta {
   uuid: string;
@@ -80,6 +81,53 @@ const MAPS = [
 ];
 
 const CDN = "https://lineupsvalorant.b-cdn.net";
+
+function parseLineupHud(text?: string): {
+  charge: number | null;
+  bounces: number | null;
+  throwType: string | null;
+  oneWay: boolean;
+} {
+  if (!text) return { charge: null, bounces: null, throwType: null, oneWay: false };
+  const t = text.toLowerCase();
+  let charge: number | null = null;
+  let bounces: number | null = null;
+  let throwType: string | null = null;
+
+  if (/\bfull\s+charge\b|\b3\s*(?:full\s*)?bars?\b|\bthree\s*(?:full\s*)?bars?\b/.test(t)) {
+    charge = 3;
+  } else if (/\b2\s*(?:full\s*)?bars?\b|\btwo\s*(?:full\s*)?bars?\b|\bdouble\s*charge\b/.test(t)) {
+    charge = 2;
+  } else if (/\b1\s*(?:full\s*)?bar\b|\bone\s*(?:full\s*)?bar\b|\bsingle\s*charge\b/.test(t)) {
+    charge = 1;
+  } else if (/\btap\b|\b0\s*bars?\b|\bno\s*charge\b|\bzero\s*charge\b/.test(t)) {
+    charge = 0;
+  }
+
+  if (/\b2\s*bounces?\b|\btwo\s*bounces?\b|\bdouble\s*bounce\b/.test(t)) {
+    bounces = 2;
+  } else if (/\b1\s*bounce\b|\bone\s*bounce\b|\bsingle\s*bounce\b/.test(t)) {
+    bounces = 1;
+  } else if (/\bno\s*bounces?\b|\b0\s*bounces?\b|\bzero\s*bounces?\b/.test(t)) {
+    bounces = 0;
+  }
+
+  if (/\brun(?:ning)?\s*(?:\+|and)?\s*jump\b|\bjump\s*(?:\+|and)?\s*run\b/.test(t)) {
+    throwType = "Run + Jump";
+  } else if (/\bjump\s*(?:throw|left|right|click)?\b/.test(t)) {
+    throwType = "Jump Throw";
+  } else if (/\brun(?:ning)?\s*(?:throw|left|right|click)?\b/.test(t)) {
+    throwType = "Run Throw";
+  } else if (/\bwalk(?:ing)?\s*(?:throw|left|right|click)?\b/.test(t)) {
+    throwType = "Walk Throw";
+  } else if (/\bcrouch(?:ing)?\b/.test(t)) {
+    throwType = "Crouch";
+  }
+
+  const oneWay = /\bone[\s-]?way\b/.test(t);
+
+  return { charge, bounces, throwType, oneWay };
+}
 
 function decodeHtml(str: string): string {
   return str
@@ -163,9 +211,9 @@ export function LineupsView() {
     let apiAbilities: string[] = [];
     if (agentFilter !== "Any agent") {
       if (abilityFilter !== "Any ability") {
-        apiAbilities = [abilityFilter.replace(/\//g, "_")];
+        apiAbilities = [mapLineupAbilityName(abilityFilter)];
       } else {
-        apiAbilities = agentAbilities.map((ab) => ab.displayName.replace(/\//g, "_"));
+        apiAbilities = agentAbilities.map((ab) => mapLineupAbilityName(ab.displayName));
       }
     }
 
@@ -620,6 +668,71 @@ export function LineupsView() {
                         />
                       )}
                     </div>
+
+                    {(() => {
+                      const { charge, bounces, throwType, oneWay } = parseLineupHud(
+                        viewerImages[stepIndex]?.caption
+                      );
+                      if (charge === null && bounces === null && !throwType && !oneWay) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-3 px-3 py-2 rounded-xl bg-[#090a0f] border border-white/[0.07]">
+                          {charge !== null && (
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                                Charge
+                              </span>
+                              <div className="flex items-center gap-1">
+                                {[1, 2, 3].map((bar) => (
+                                  <span
+                                    key={bar}
+                                    className={`w-5 h-2 rounded-sm transition-colors ${
+                                      bar <= charge
+                                        ? "bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.6)]"
+                                        : "bg-white/10"
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                              <span className="text-[11px] font-mono font-bold text-sky-300">
+                                {charge === 3 ? "FULL" : charge === 0 ? "TAP" : `${charge}/3`}
+                              </span>
+                            </div>
+                          )}
+                          {bounces !== null && (
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                                Bounces
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {[1, 2].map((b) => (
+                                  <span
+                                    key={b}
+                                    className={`w-2.5 h-2.5 rotate-45 rounded-[2px] transition-colors ${
+                                      b <= bounces
+                                        ? "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.6)]"
+                                        : "bg-white/10"
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                              <span className="text-[11px] font-mono font-bold text-amber-300">
+                                {bounces}
+                              </span>
+                            </div>
+                          )}
+                          {throwType && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                              {throwType}
+                            </span>
+                          )}
+                          {oneWay && (
+                            <span className="px-2 py-0.5 rounded-md bg-purple-500/15 border border-purple-500/30 text-[10px] font-black uppercase tracking-wider text-purple-300">
+                              One-Way
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">

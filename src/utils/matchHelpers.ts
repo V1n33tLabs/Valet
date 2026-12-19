@@ -1,3 +1,17 @@
+export function mapLineupAbilityName(name: string): string {
+  const clean = name.trim();
+  const ALIASES: Record<string, string> = {
+    "Hunter's Fury": "Hunters Fury",
+    "Viper's Pit": "Vipers Pit",
+    "FRAG/ment": "Frag_Ment",
+    "FLASH/drive": "Flash_Drive",
+    "ZERO/point": "Zero_Point",
+    "Nebula / Dissipate": "Nebula_Dissipate",
+  };
+  if (ALIASES[clean]) return ALIASES[clean];
+  return clean.replace(/\s*\/\s*/g, "_").replace(/'/g, "");
+}
+
 export function formatQueueName(queueId?: string | null): string {
   const q = (queueId || "").trim().toLowerCase();
   const MAP: Record<string, string> = {

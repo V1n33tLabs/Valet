@@ -4334,7 +4334,7 @@ dependencies = [
 
 [[package]]
 name = "valet"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
@@ -4342,6 +4342,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",
@@ -4349,6 +4350,7 @@ dependencies = [
  "tokio",
  "urlencoding",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

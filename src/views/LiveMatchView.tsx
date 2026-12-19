@@ -27,6 +27,7 @@ import type {
   PartyData,
 } from "../types/account";
 import {
+  mapLineupAbilityName,
   resolveAgent,
   resolveMapAsset,
   resolveMapName,
@@ -359,8 +360,9 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
       setLiveLineupsTotal(0);
       return;
     }
-    const abilities = agentAbilitiesMap[myAgentId.toLowerCase()] ?? [];
-    if (abilities.length === 0) return;
+    const rawAbilities = agentAbilitiesMap[myAgentId.toLowerCase()] ?? [];
+    if (rawAbilities.length === 0) return;
+    const abilities = rawAbilities.map(mapLineupAbilityName);
 
     let cancelled = false;
     setLiveLineupsLoading(true);
@@ -623,11 +625,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
   const renderPlayerRow = (player: LiveMatchPlayer, partyColor?: string) => {
     const agent = player.agentId ? resolvedAgents[player.agentId] : undefined;
     const isSelf = selectedAccount?.puuid && player.puuid === selectedAccount.puuid;
-    const displayName = player.incognito
-      ? agent?.name
-        ? `${agent.name} (Hidden)`
-        : "Streamer Mode"
-      : player.riotId;
+    const displayName = player.riotId;
     const [pName, pTag] = displayName.includes("#")
       ? displayName.split("#")
       : [displayName, ""];
@@ -772,7 +770,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                   <BarChart2 className="w-3 h-3" />
                   SCOUT
                 </button>
-                {!player.incognito && player.riotId.includes("#") && (
+                {player.riotId.includes("#") && (
                   <button
                     onClick={() => runPartyAction("invite", player.riotId)}
                     className="p-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.08] text-gray-300 hover:text-white transition-colors"
@@ -817,7 +815,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                 />
               )}
             </div>
-          )}
+            )}
 
           {quickStatsMap[player.puuid] && (
             <div className="flex items-center gap-3 text-center pt-0.5">
@@ -859,8 +857,17 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
       <PageHero
         badge={heroBadge}
         badgeVariant={matchData?.inMatch || partyData?.inParty ? "live" : "default"}
-        title={subTab === "lobby" ? "Lobby" : "Live Match"}
-        subtitle="Build your party, choose a mode, and inspect live lobby ranks & hidden players."
+        title={subTab === "lobby" ? "Lobby" : resolvedMap || "Live Match"}
+        subtitle={
+          subTab === "lobby"
+            ? "Build your party, choose a mode, and start matchmaking."
+            : "Inspect live lobby ranks, party stacks, and player loadouts."
+        }
+        artUrl={
+          subTab === "lobby" && myLivePlayer?.playerCardId
+            ? `https://media.valorant-api.com/playercards/${myLivePlayer.playerCardId}/wideart.png`
+            : undefined
+        }
         rightSlot={
           <>
             {accounts.length > 0 && (
@@ -949,7 +956,8 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
       {subTab === "live" ? (
         matchData?.inMatch ? (
           <div className="space-y-4">
-            {/* Inline Lineups/Setups Widget matching ValoCoach 2.mp4 */}
+            {/* Inline Lineups/Setups Widget matching ValoCoach 2.mp4 (hidden in Deathmatch) */}
+            {matchData.queueId.toLowerCase() !== "deathmatch" && (
             <div className="rounded-2xl bg-[#0d0e14] border border-white/[0.07] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
@@ -1014,7 +1022,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                   </div>
                 ) : liveLineups.length === 0 ? (
                   <div className="text-xs text-gray-400 bg-[#090a0f] rounded-xl p-3 border border-white/[0.05]">
-                    No {lineupType}s found for this side — try switching to &quot;All sides&quot;.
+                    No {lineupType}s found for this side â€” try switching to &quot;All sides&quot;.
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -1092,6 +1100,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                 )
               )}
             </div>
+            )}
 
             {matchData.phase === "ingame" &&
               matchData.allyScore !== undefined &&
@@ -1121,6 +1130,29 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                 </div>
               )}
 
+            {matchData.queueId.toLowerCase() === "deathmatch" ? (
+              <div className="rounded-2xl bg-[#0d0e14] border border-white/[0.07] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-black text-white">Deathmatch Lobby</div>
+                    <div className="text-[11px] text-gray-400">Free-for-all roster</div>
+                  </div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/[0.08] text-gray-300 font-mono">
+                    {matchData.players.length} PLAYERS
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                  {matchData.players
+                    .slice()
+                    .sort((a, b) => {
+                      const aSelf = a.puuid === selectedAccount?.puuid ? 0 : 1;
+                      const bSelf = b.puuid === selectedAccount?.puuid ? 0 : 1;
+                      return aSelf - bSelf;
+                    })
+                    .map((p) => renderPlayerRow(p))}
+                </div>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {[
               {
@@ -1235,6 +1267,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
               );
             })}
           </div>
+          )}
           </div>
         ) : (
           <div className="rounded-2xl bg-[#0d0e14] border border-white/[0.06] p-6 flex items-start gap-4">
@@ -1249,7 +1282,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                 Not currently in Agent Select or a match.
               </h2>
               <p className="text-xs text-gray-400 mt-1">
-                Auto-refreshing every 5 seconds — as soon as a match pops, all 10 players&apos; ranks and peak ranks will appear here.
+                Auto-refreshing every 5 seconds â€” as soon as a match pops, all 10 players&apos; ranks and peak ranks will appear here.
               </p>
             </div>
           </div>
@@ -1591,9 +1624,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
           ? getRankLabel(scoutPlayer.peakTier, scoutPlayer.peakDivision ?? 0)
           : "Unranked";
 
-        const [scoutName, scoutTag] = scoutPlayer.incognito
-          ? ["Hidden Player", ""]
-          : scoutPlayer.riotId.split("#");
+        const [scoutName, scoutTag] = scoutPlayer.riotId.split("#");
         const latestAgentName = scoutMatches[0]?.agentId
           ? (scoutAgents[scoutMatches[0].agentId]?.name ?? resolvedAgents[scoutMatches[0].agentId]?.name)
           : undefined;
@@ -1770,13 +1801,13 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                   </div>
                   <div className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.04]">
                     <div className="text-base font-black text-white font-mono">
-                      {quickStats && quickStats.ps > 0 ? quickStats.ps : "—"}
+                      {quickStats && quickStats.ps > 0 ? quickStats.ps : "â€”"}
                     </div>
                     <div className="text-[10px] text-gray-500">Avg PS</div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.04]">
                     <div className="text-base font-black text-amber-300 font-mono">
-                      {quickStats && quickStats.games > 0 ? `${quickStats.hsPct}%` : "—"}
+                      {quickStats && quickStats.games > 0 ? `${quickStats.hsPct}%` : "â€”"}
                     </div>
                     <div className="text-[10px] text-gray-500">Headshot %</div>
                   </div>
@@ -1995,7 +2026,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                   Player Loadout
                 </div>
                 <div className="text-base font-black text-white">
-                  {loadoutPlayer.incognito ? "Hidden Player" : loadoutPlayer.riotId}
+                  {loadoutPlayer.riotId}
                 </div>
                 <div className="text-[11px] text-gray-400">
                   {loadoutPlayer.agentId ? resolvedAgents[loadoutPlayer.agentId]?.name : "Selecting..."} • Level {loadoutPlayer.level}
@@ -2166,7 +2197,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                 disabled={activeLineupModal.step === 0}
                 className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-xs font-bold text-white"
               >
-                ← Previous
+                â† Previous
               </button>
               <span className="text-xs font-mono text-gray-400">
                 {activeLineupModal.step + 1} of {activeLineupModal.images.length}
@@ -2180,7 +2211,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                 disabled={activeLineupModal.step >= activeLineupModal.images.length - 1}
                 className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-xs font-bold text-white"
               >
-                Next →
+                Next â†’
               </button>
             </div>
             {activeLineupModal.description && (

@@ -294,7 +294,7 @@ export function LiveOverlayView() {
                               />
                             )}
                             <span className="truncate">
-                              {p.incognito ? `${ag?.name || "Player"} (Hidden)` : p.riotId}
+                              {p.riotId}
                             </span>
                           </div>
                           <div className="text-[10px] text-gray-500">
