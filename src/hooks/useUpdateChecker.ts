@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 
 const GITHUB_LATEST_RELEASE_API =
-  "https://api.github.com/repos/V1n33tLabs/Assist-Lite/releases/latest";
+  "https://api.github.com/repos/V1n33tLabs/Valet/releases/latest";
 
 export interface UpdateInfo {
   checking: boolean;
@@ -40,7 +40,7 @@ export function useUpdateChecker() {
   const [state, setState] = useState<UpdateInfo>({
     checking: false,
     updateAvailable: false,
-    currentVersion: "0.2.2",
+    currentVersion: "",
     latestVersion: null,
     downloadUrl: null,
     releaseUrl: null,
@@ -56,7 +56,7 @@ export function useUpdateChecker() {
       dismissed: manual ? false : prev.dismissed,
     }));
 
-    let current = "0.2.2";
+    let current = "";
     try {
       current = await getVersion();
     } catch {
@@ -73,7 +73,7 @@ export function useUpdateChecker() {
       const data = await resp.json();
       const tag: string = data.tag_name ?? "";
       const latest = tag.replace(/^v/i, "");
-      const newer = latest ? isNewerVersion(latest, current) : false;
+      const newer = latest && current ? isNewerVersion(latest, current) : false;
 
       const assets: Array<{ name: string; browser_download_url: string }> =
         Array.isArray(data.assets) ? data.assets : [];
