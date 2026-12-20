@@ -294,7 +294,7 @@ export function LiveOverlayView() {
                               />
                             )}
                             <span className="truncate">
-                              {p.riotId}
+                              {!p.riotId || p.riotId === "Player" ? ag?.name || "Player" : p.riotId}
                             </span>
                           </div>
                           <div className="text-[10px] text-gray-500">
