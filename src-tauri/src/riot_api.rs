@@ -2106,6 +2106,12 @@ pub async fn fetch_live_match(
                                     m_json.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()
                                 ));
                                 pregame_debug_log(format!(
+                                    "pregame meta MUCName={} Team1={} RosterMetadata={}",
+                                    m_json["MUCName"].to_string().chars().take(300).collect::<String>(),
+                                    m_json["Team1"].to_string().chars().take(300).collect::<String>(),
+                                    m_json["RosterMetadata"].to_string().chars().take(1500).collect::<String>(),
+                                ));
+                                pregame_debug_log(format!(
                                     "pregame state={} ally={} enemy_team_null={} teams_len={} enemy_lock_count={} core_status={}",
                                     m_json["PregameState"].as_str().unwrap_or("?"),
                                     m_json["AllyTeam"]["Players"].as_array().map(|a| a.len()).unwrap_or(0),
@@ -2165,6 +2171,39 @@ pub async fn fetch_live_match(
                                                     .map(|s| s.to_string());
                                                 if !subj.is_empty() && !ally_set.contains(&subj) && seen.insert(subj.clone()) {
                                                     raw_players.push((subj, agent, "Red".to_string(), lvl, incog, card));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Probe: pregame loadouts may list more than allies.
+                                if seen.is_empty() {
+                                    if let Ok(lr) = client
+                                        .get(format!("{}/pregame/v1/matches/{}/loadouts", glz_base, match_id))
+                                        .headers(headers.clone())
+                                        .send()
+                                        .await
+                                    {
+                                        let status = lr.status().as_u16();
+                                        if let Ok(ljson) = lr.json::<Value>().await {
+                                            let subjects: Vec<String> = ljson["Loadouts"]
+                                                .as_array()
+                                                .map(|arr| {
+                                                    arr.iter()
+                                                        .filter_map(|l| l["Subject"].as_str().map(|s| s.to_string()))
+                                                        .collect()
+                                                })
+                                                .unwrap_or_default();
+                                            pregame_debug_log(format!(
+                                                "pregame loadouts status={} count={} subjects={:?}",
+                                                status,
+                                                subjects.len(),
+                                                subjects
+                                            ));
+                                            for ep in subjects {
+                                                if !ally_set.contains(&ep) && seen.insert(ep.clone()) {
+                                                    raw_players.push((ep, None, "Red".to_string(), 0, false, None));
                                                 }
                                             }
                                         }
@@ -2255,6 +2294,36 @@ pub async fn fetch_live_match(
                                                         }
                                                     }
 
+                                                    // Conversations list can be empty even in agent
+                                                    // select; try cids derived from the pregame
+                                                    // payload's MUCName and the match ID directly.
+                                                    let muc = m_json["MUCName"].as_str().unwrap_or("").to_string();
+                                                    for cand in [
+                                                        muc.clone(),
+                                                        format!("{}@ares-pregame.pvp.net", muc),
+                                                        format!("{}@ares-pregame.pvp.net", match_id),
+                                                        format!("{}@ares-coregame.pvp.net", match_id),
+                                                    ] {
+                                                        if !cand.is_empty() && !cand.starts_with('@') && !match_cids.contains(&cand) {
+                                                            match_cids.push(cand);
+                                                        }
+                                                    }
+                                                    pregame_debug_log(format!("candidate cids={:?}", match_cids));
+
+                                                    if let Ok(pr) = lc
+                                                        .get(format!("https://127.0.0.1:{}/chat/v4/presences", port))
+                                                        .header("Authorization", &auth)
+                                                        .send()
+                                                        .await
+                                                    {
+                                                        if let Ok(pjson) = pr.json::<Value>().await {
+                                                            pregame_debug_log(format!(
+                                                                "presences => {}",
+                                                                pjson.to_string().chars().take(2000).collect::<String>()
+                                                            ));
+                                                        }
+                                                    }
+
                                                     for cid in &match_cids {
                                                         if let Ok(pr) = lc
                                                             .get(format!("https://127.0.0.1:{}/chat/v5/participants", port))
@@ -2320,6 +2389,10 @@ pub async fn fetch_live_match(
                                                             .await
                                                         {
                                                             if let Ok(pjson) = pr.json::<Value>().await {
+                                                                pregame_debug_log(format!(
+                                                                    "chat participants global => {}",
+                                                                    pjson.to_string().chars().take(2000).collect::<String>()
+                                                                ));
                                                                 if let Some(parr) = pjson["participants"].as_array() {
                                                                     for item in parr {
                                                                         let cid = item["cid"].as_str().unwrap_or("").to_lowercase();
