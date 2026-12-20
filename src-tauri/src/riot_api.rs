@@ -2111,6 +2111,22 @@ pub async fn fetch_live_match(
                                     m_json["Team1"].to_string().chars().take(300).collect::<String>(),
                                     m_json["RosterMetadata"].to_string().chars().take(1500).collect::<String>(),
                                 ));
+                                // TeamMatchToken may be a JWT whose claims list subjects.
+                                // Log only the decoded payload (never the signature).
+                                if let Some(tok) = m_json["TeamMatchToken"].as_str() {
+                                    let parts: Vec<&str> = tok.split('.').collect();
+                                    if parts.len() == 3 {
+                                        use base64::Engine as _;
+                                        if let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(parts[1]) {
+                                            pregame_debug_log(format!(
+                                                "team-match-token claims={}",
+                                                String::from_utf8_lossy(&bytes).chars().take(1500).collect::<String>()
+                                            ));
+                                        }
+                                    } else {
+                                        pregame_debug_log(format!("team-match-token non-jwt len={}", tok.len()));
+                                    }
+                                }
                                 pregame_debug_log(format!(
                                     "pregame state={} ally={} enemy_team_null={} teams_len={} enemy_lock_count={} core_status={}",
                                     m_json["PregameState"].as_str().unwrap_or("?"),
