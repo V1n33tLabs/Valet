@@ -2102,6 +2102,10 @@ pub async fn fetch_live_match(
                                 map_id = m_json["MapID"].as_str().unwrap_or("").to_string();
                                 queue_id = m_json["QueueID"].as_str().unwrap_or("unrated").to_string();
                                 pregame_debug_log(format!(
+                                    "pregame keys={:?}",
+                                    m_json.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()
+                                ));
+                                pregame_debug_log(format!(
                                     "pregame state={} ally={} enemy_team_null={} teams_len={} enemy_lock_count={} core_status={}",
                                     m_json["PregameState"].as_str().unwrap_or("?"),
                                     m_json["AllyTeam"]["Players"].as_array().map(|a| a.len()).unwrap_or(0),
@@ -2202,6 +2206,11 @@ pub async fn fetch_live_match(
                                                     ] {
                                                         if let Ok(cr) = lc.get(&conv_ep).header("Authorization", &auth).send().await {
                                                             if let Ok(cjson) = cr.json::<Value>().await {
+                                                                pregame_debug_log(format!(
+                                                                    "conversations {} => {}",
+                                                                    conv_ep.rsplit('/').next().unwrap_or(""),
+                                                                    cjson.to_string().chars().take(3000).collect::<String>()
+                                                                ));
                                                                 if let Some(convs) = cjson["conversations"].as_array() {
                                                                     for c in convs {
                                                                         if let Some(cid) = c["cid"].as_str() {
@@ -2209,9 +2218,21 @@ pub async fn fetch_live_match(
                                                                             if (lower.contains("pregame")
                                                                                 || lower.contains("coregame")
                                                                                 || (lower.contains("@ares-") && !lower.contains("parties")))
-                                                                                && !match_cids.iter().any(|x| x == cid)
                                                                             {
-                                                                                match_cids.push(cid.to_string());
+                                                                                if !match_cids.iter().any(|x| x == cid) {
+                                                                                    match_cids.push(cid.to_string());
+                                                                                }
+                                                                                // Conversations may carry the room's
+                                                                                // occupants inline (all 10 during
+                                                                                // agent select); harvest any non-ally.
+                                                                                if let Some(parr) = c["participants"].as_array() {
+                                                                                    for item in parr {
+                                                                                        let ep = item["puuid"].as_str().unwrap_or("").to_string();
+                                                                                        if !ep.is_empty() && !ally_set.contains(&ep) && seen.insert(ep.clone()) {
+                                                                                            raw_players.push((ep, None, "Red".to_string(), 0, false, None));
+                                                                                        }
+                                                                                    }
+                                                                                }
                                                                             }
                                                                         }
                                                                     }
@@ -2231,9 +2252,10 @@ pub async fn fetch_live_match(
                                                             if let Ok(pjson) = pr.json::<Value>().await {
                                                                 if let Some(parr) = pjson["participants"].as_array() {
                                                                     pregame_debug_log(format!(
-                                                                        "chat participants cid={} count={}",
+                                                                        "chat participants cid={} count={} => {}",
                                                                         cid,
-                                                                        parr.len()
+                                                                        parr.len(),
+                                                                        pjson.to_string().chars().take(2000).collect::<String>()
                                                                     ));
                                                                     for item in parr {
                                                                         let ep = item["puuid"].as_str().unwrap_or("").to_string();
