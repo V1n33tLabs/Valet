@@ -2178,7 +2178,7 @@ pub async fn fetch_live_match(
                                 // another account's lobby would be shown as "enemies".
                                 let lockfile_is_self = get_tokens_from_lockfile()
                                     .await
-                                    .map(|t| t.puuid == tokens.puuid)
+                                    .map(|t| t.puuid == tokens.puuid || ally_set.contains(&t.puuid))
                                     .unwrap_or(false);
                                 pregame_debug_log(format!(
                                     "chat fallback: enemies_before={} lockfile_is_self={}",
@@ -2224,12 +2224,26 @@ pub async fn fetch_live_match(
                                                                                 }
                                                                                 // Conversations may carry the room's
                                                                                 // occupants inline (all 10 during
-                                                                                // agent select); harvest any non-ally.
-                                                                                if let Some(parr) = c["participants"].as_array() {
-                                                                                    for item in parr {
-                                                                                        let ep = item["puuid"].as_str().unwrap_or("").to_string();
-                                                                                        if !ep.is_empty() && !ally_set.contains(&ep) && seen.insert(ep.clone()) {
-                                                                                            raw_players.push((ep, None, "Red".to_string(), 0, false, None));
+                                                                                // agent select), under an unknown key,
+                                                                                // or one entry per occupant. Harvest
+                                                                                // every non-ally puuid found anywhere
+                                                                                // in the conversation object.
+                                                                                let mut harvest = |ep: &str, raw: &mut Vec<(String, Option<String>, String, u32, bool, Option<String>)>, seen: &mut std::collections::HashSet<String>| {
+                                                                                    if !ep.is_empty() && !ally_set.contains(ep) && seen.insert(ep.to_string()) {
+                                                                                        raw.push((ep.to_string(), None, "Red".to_string(), 0, false, None));
+                                                                                    }
+                                                                                };
+                                                                                if let Some(ep) = c["puuid"].as_str() {
+                                                                                    harvest(ep, &mut raw_players, &mut seen);
+                                                                                }
+                                                                                if let Some(obj) = c.as_object() {
+                                                                                    for v in obj.values() {
+                                                                                        if let Some(parr) = v.as_array() {
+                                                                                            for item in parr {
+                                                                                                if let Some(ep) = item["puuid"].as_str() {
+                                                                                                    harvest(ep, &mut raw_players, &mut seen);
+                                                                                                }
+                                                                                            }
                                                                                         }
                                                                                     }
                                                                                 }
@@ -2261,6 +2275,36 @@ pub async fn fetch_live_match(
                                                                         let ep = item["puuid"].as_str().unwrap_or("").to_string();
                                                                         if !ep.is_empty() && !ally_set.contains(&ep) && seen.insert(ep.clone()) {
                                                                             raw_players.push((ep, None, "Red".to_string(), 0, false, None));
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Messages route (what ValoCoach/Xuhana reads):
+                                                    // harvest sender puuids from the pregame room.
+                                                    if seen.is_empty() {
+                                                        for cid in &match_cids {
+                                                            if let Ok(mr) = lc
+                                                                .get(format!("https://127.0.0.1:{}/chat/v6/messages", port))
+                                                                .query(&[("cid", cid)])
+                                                                .header("Authorization", &auth)
+                                                                .send()
+                                                                .await
+                                                            {
+                                                                if let Ok(mjson) = mr.json::<Value>().await {
+                                                                    pregame_debug_log(format!(
+                                                                        "chat messages cid={} => {}",
+                                                                        cid,
+                                                                        mjson.to_string().chars().take(2000).collect::<String>()
+                                                                    ));
+                                                                    if let Some(marr) = mjson["messages"].as_array() {
+                                                                        for item in marr {
+                                                                            let ep = item["puuid"].as_str().unwrap_or("").to_string();
+                                                                            if !ep.is_empty() && !ally_set.contains(&ep) && seen.insert(ep.clone()) {
+                                                                                raw_players.push((ep, None, "Red".to_string(), 0, false, None));
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
