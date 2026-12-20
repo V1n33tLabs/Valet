@@ -9,6 +9,25 @@ use crate::riot_client::{extract_cookies_from_yaml, get_lockfile_path, load_prof
 
 const CLIENT_PLATFORM: &str = "ew0KCSJwbGF0Zm9ybVR5cGUiOiAiUEMiLA0KCSJwbGF0Zm9ybU9TIjogIldpbmRvd3MiLA0KCSJwbGF0Zm9ybU9TVmVyc2lvbiI6ICIxMC4wLjE5MDQyLjEuMjU2LjY0Yml0IiwNCgkicGxhdGZvcm1DaGlwc2V0IjogIlVua25vd24iDQp9";
 
+// Temporary diagnostic: appends one line per live-match poll to
+// %USERPROFILE%\valet-pregame-debug.log so we can see exactly what Riot
+// sends during agent select (pregame payload shape, chat participants,
+// core-game flip timing). Remove once enemy-team timing is settled.
+fn pregame_debug_log(line: String) {
+    use std::io::Write;
+    let dir = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_else(|_| ".".to_string());
+    let path = std::path::Path::new(&dir).join("valet-pregame-debug.log");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{} {}", ts, line);
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct FetchedRank {
     pub tier: String,
@@ -2014,12 +2033,14 @@ pub async fn fetch_live_match(
     let mut raw_players: Vec<(String, Option<String>, String, u32, bool, Option<String>)> = Vec::new();
 
     // 1. Check Core-Game (in-game)
+    let mut core_status = 0u16;
     if let Ok(resp) = client
         .get(format!("{}/core-game/v1/players/{}", glz_base, tokens.puuid))
         .headers(headers.clone())
         .send()
         .await
     {
+        core_status = resp.status().as_u16();
         if resp.status().is_success() {
             if let Ok(json) = resp.json::<Value>().await {
                 if let Some(match_id) = json["MatchID"].as_str() {
@@ -2080,6 +2101,15 @@ pub async fn fetch_live_match(
                                 phase = "pregame".to_string();
                                 map_id = m_json["MapID"].as_str().unwrap_or("").to_string();
                                 queue_id = m_json["QueueID"].as_str().unwrap_or("unrated").to_string();
+                                pregame_debug_log(format!(
+                                    "pregame state={} ally={} enemy_team_null={} teams_len={} enemy_lock_count={} core_status={}",
+                                    m_json["PregameState"].as_str().unwrap_or("?"),
+                                    m_json["AllyTeam"]["Players"].as_array().map(|a| a.len()).unwrap_or(0),
+                                    m_json["EnemyTeam"].is_null(),
+                                    m_json["Teams"].as_array().map(|a| a.len()).unwrap_or(0),
+                                    m_json["EnemyTeamLockCount"].as_u64().unwrap_or(0),
+                                    core_status,
+                                ));
                                 if let Some(arr) = m_json["AllyTeam"]["Players"].as_array() {
                                     for p in arr {
                                         let subj = p["Subject"].as_str().unwrap_or("").to_string();
@@ -2146,6 +2176,11 @@ pub async fn fetch_live_match(
                                     .await
                                     .map(|t| t.puuid == tokens.puuid)
                                     .unwrap_or(false);
+                                pregame_debug_log(format!(
+                                    "chat fallback: enemies_before={} lockfile_is_self={}",
+                                    seen.len(),
+                                    lockfile_is_self
+                                ));
                                 if seen.is_empty() && lockfile_is_self {
                                     if let Ok(lp) = get_lockfile_path() {
                                         if let Ok(content) = read_locked_file(&lp) {
@@ -2195,6 +2230,11 @@ pub async fn fetch_live_match(
                                                         {
                                                             if let Ok(pjson) = pr.json::<Value>().await {
                                                                 if let Some(parr) = pjson["participants"].as_array() {
+                                                                    pregame_debug_log(format!(
+                                                                        "chat participants cid={} count={}",
+                                                                        cid,
+                                                                        parr.len()
+                                                                    ));
                                                                     for item in parr {
                                                                         let ep = item["puuid"].as_str().unwrap_or("").to_string();
                                                                         if !ep.is_empty() && !ally_set.contains(&ep) && seen.insert(ep.clone()) {
@@ -2256,6 +2296,14 @@ pub async fn fetch_live_match(
             players: Vec::new(),
         });
     }
+
+    pregame_debug_log(format!(
+        "result phase={} players={} red={} core_status={}",
+        phase,
+        raw_players.len(),
+        raw_players.iter().filter(|p| p.2 == "Red").count(),
+        core_status,
+    ));
 
     // 3. Batch-resolve Riot IDs via name-service
     let puuids: Vec<String> = raw_players.iter().map(|p| p.0.clone()).collect();
