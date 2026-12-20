@@ -2270,9 +2270,17 @@ pub async fn fetch_live_match(
                                                                     for c in convs {
                                                                         if let Some(cid) = c["cid"].as_str() {
                                                                             let lower = cid.to_lowercase();
-                                                                            if (lower.contains("pregame")
+                                                                            // The match room cid looks like
+                                                                            // {uuid}@{shard}.pvp.net with
+                                                                            // global_readership=true and
+                                                                            // direct_messages=false; it does
+                                                                            // not contain pregame/ares-.
+                                                                            let is_group_room = c["direct_messages"].as_bool() == Some(false)
+                                                                                && !lower.contains("parties");
+                                                                            if is_group_room
+                                                                                || lower.contains("pregame")
                                                                                 || lower.contains("coregame")
-                                                                                || (lower.contains("@ares-") && !lower.contains("parties")))
+                                                                                || (lower.contains("@ares-") && !lower.contains("parties"))
                                                                             {
                                                                                 if !match_cids.iter().any(|x| x == cid) {
                                                                                     match_cids.push(cid.to_string());
