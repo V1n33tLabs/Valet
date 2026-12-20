@@ -376,6 +376,20 @@ async fn fetch_userinfo_with_puuid(access_token: &str) -> Result<(String, String
 }
 
 async fn fetch_client_version(client: &reqwest::Client) -> String {
+    // Cache for an hour: this is called on every live-match poll and the
+    // version only changes on patch day.
+    static CLIENT_VERSION_CACHE: std::sync::OnceLock<
+        tokio::sync::Mutex<Option<(std::time::Instant, String)>>,
+    > = std::sync::OnceLock::new();
+    let cache = CLIENT_VERSION_CACHE.get_or_init(|| tokio::sync::Mutex::new(None));
+    {
+        let guard = cache.lock().await;
+        if let Some((ts, v)) = guard.as_ref() {
+            if ts.elapsed().as_secs() < 3600 {
+                return v.clone();
+            }
+        }
+    }
     if let Ok(resp) = client
         .get("https://valorant-api.com/v1/version")
         .timeout(std::time::Duration::from_secs(5))
@@ -384,7 +398,9 @@ async fn fetch_client_version(client: &reqwest::Client) -> String {
     {
         if let Ok(json) = resp.json::<Value>().await {
             if let Some(v) = json["data"]["riotClientVersion"].as_str() {
-                return v.to_string();
+                let version = v.to_string();
+                *cache.lock().await = Some((std::time::Instant::now(), version.clone()));
+                return version;
             }
         }
     }
@@ -400,6 +416,24 @@ async fn fetch_region_and_shard(
     client_version: &str,
     fallback_region: Option<&str>,
 ) -> (String, String) {
+    // Cache the geo result per account for 15 minutes: fetch_live_match polls
+    // every few seconds during agent select and region/shard do not change
+    // mid-session.
+    static REGION_CACHE: std::sync::OnceLock<
+        tokio::sync::Mutex<
+            std::collections::HashMap<String, (std::time::Instant, (String, String))>,
+        >,
+    > = std::sync::OnceLock::new();
+    let region_cache = REGION_CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+    {
+        let guard = region_cache.lock().await;
+        if let Some((ts, cached)) = guard.get(puuid) {
+            if ts.elapsed().as_secs() < 900 {
+                return cached.clone();
+            }
+        }
+    }
+
     // 1. Prefer Riot's VALORANT geo affinity (exact VALORANT shard, unlike JWT `dat.r` which can be the Riot account region like BR1)
     if let Some(idt) = id_token {
         if let Ok(resp) = client
@@ -412,7 +446,12 @@ async fn fetch_region_and_shard(
         {
             if let Ok(json) = resp.json::<Value>().await {
                 if let Some(live) = json["affinities"]["live"].as_str() {
-                    return region_to_display(live);
+                    let result = region_to_display(live);
+                    region_cache
+                        .lock()
+                        .await
+                        .insert(puuid.to_string(), (std::time::Instant::now(), result.clone()));
+                    return result;
                 }
             }
         }
@@ -1774,6 +1813,138 @@ pub struct LiveMatchData {
     pub players: Vec<LiveMatchPlayer>,
 }
 
+/// Build a client for the local Riot Client API (lockfile port + Basic auth).
+fn local_riot_client() -> Option<(reqwest::Client, String, String)> {
+    let lp = get_lockfile_path().ok()?;
+    let content = read_locked_file(&lp).ok()?;
+    let parts: Vec<&str> = content.trim().split(':').collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("riot:{}", parts[3]))
+    );
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .ok()?;
+    Some((client, parts[2].to_string(), auth))
+}
+
+/// Fallback Riot ID resolution through the local Riot Client, for players the
+/// PD name-service omitted (e.g. some incognito/private accounts).
+///
+/// Two sources, both used by other trackers (ValoCoach ships the namesets
+/// endpoint in its binary):
+/// 1. `chat/v5/participants` — participants carry `game_name` / `game_tag`
+///    directly. Only trusted when the signed-in client account is the same
+///    account the live match was fetched for.
+/// 2. `player-account/lookup/v1/namesets-for-puuids` — batch PUUID -> Riot ID
+///    lookup. The response shape is not publicly documented, so parsing is
+///    deliberately tolerant (`namesets[]` or a bare array; `gnt.gameName` /
+///    `game_name` / `GameName` field spellings).
+async fn resolve_names_locally(
+    missing: &[String],
+    self_puuid: &str,
+) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    if missing.is_empty() {
+        return out;
+    }
+    let Some((lc, port, auth)) = local_riot_client() else {
+        return out;
+    };
+    let wanted: std::collections::HashSet<&str> = missing.iter().map(|p| p.as_str()).collect();
+
+    let lockfile_is_self = get_tokens_from_lockfile()
+        .await
+        .map(|t| t.puuid == self_puuid)
+        .unwrap_or(false);
+    if lockfile_is_self {
+        if let Ok(pr) = lc
+            .get(format!("https://127.0.0.1:{}/chat/v5/participants", port))
+            .header("Authorization", &auth)
+            .send()
+            .await
+        {
+            if let Ok(pjson) = pr.json::<Value>().await {
+                if let Some(parr) = pjson["participants"].as_array() {
+                    for item in parr {
+                        let ep = item["puuid"].as_str().unwrap_or("");
+                        let gn = item["game_name"].as_str().unwrap_or("").trim();
+                        let gt = item["game_tag"].as_str().unwrap_or("");
+                        if wanted.contains(ep) && !gn.is_empty() {
+                            out.insert(ep.to_string(), format!("{}#{}", gn, gt));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let still_missing: Vec<String> = missing
+        .iter()
+        .filter(|p| !out.contains_key(*p))
+        .cloned()
+        .collect();
+    if !still_missing.is_empty() {
+        // Try the bare-array body first, then the wrapped-object body.
+        for body in [
+            serde_json::json!(still_missing),
+            serde_json::json!({ "puuids": still_missing }),
+        ] {
+            if let Ok(nr) = lc
+                .post(format!(
+                    "https://127.0.0.1:{}/player-account/lookup/v1/namesets-for-puuids",
+                    port
+                ))
+                .header("Authorization", &auth)
+                .json(&body)
+                .send()
+                .await
+            {
+                if let Ok(njson) = nr.json::<Value>().await {
+                    let entries = njson["namesets"]
+                        .as_array()
+                        .or_else(|| njson.as_array());
+                    if let Some(entries) = entries {
+                        for e in entries {
+                            let ep = e["puuid"]
+                                .as_str()
+                                .or_else(|| e["Puuid"].as_str())
+                                .or_else(|| e["subject"].as_str())
+                                .unwrap_or("");
+                            let gnt = if e["gnt"].is_object() { &e["gnt"] } else { e };
+                            let gn = gnt["gameName"]
+                                .as_str()
+                                .or_else(|| gnt["game_name"].as_str())
+                                .or_else(|| gnt["GameName"].as_str())
+                                .unwrap_or("")
+                                .trim();
+                            let gt = gnt["tagLine"]
+                                .as_str()
+                                .or_else(|| gnt["tag_line"].as_str())
+                                .or_else(|| gnt["TagLine"].as_str())
+                                .unwrap_or("");
+                            if wanted.contains(ep) && !gn.is_empty() {
+                                out.entry(ep.to_string())
+                                    .or_insert_with(|| format!("{}#{}", gn, gt));
+                            }
+                        }
+                    }
+                }
+            }
+            if still_missing.iter().all(|p| out.contains_key(p)) {
+                break;
+            }
+        }
+    }
+
+    out
+}
+
 pub async fn fetch_live_match(
     profile_id: Option<&str>,
     fallback_region: Option<&str>,
@@ -1952,7 +2123,16 @@ pub async fn fetch_live_match(
                                     }
                                 }
 
-                                if seen.is_empty() {
+                                // NOTE: pregame chat is team-only, so participants can only
+                                // reveal enemies once the coregame all-chat conversation
+                                // exists (provisioned/loading). Guard on the signed-in
+                                // client account matching the fetched profile, otherwise
+                                // another account's lobby would be shown as "enemies".
+                                let lockfile_is_self = get_tokens_from_lockfile()
+                                    .await
+                                    .map(|t| t.puuid == tokens.puuid)
+                                    .unwrap_or(false);
+                                if seen.is_empty() && lockfile_is_self {
                                     if let Ok(lp) = get_lockfile_path() {
                                         if let Ok(content) = read_locked_file(&lp) {
                                             let parts: Vec<&str> = content.trim().split(':').collect();
@@ -2088,7 +2268,20 @@ pub async fn fetch_live_match(
         }
     }
 
-    // Fallback for any player whose name was omitted by name-service/v2/players
+    // Fallback 1: local Riot Client (chat participants + namesets lookup) for
+    // any player name-service omitted.
+    let missing_after_name_service: Vec<String> = raw_players
+        .iter()
+        .map(|p| p.0.clone())
+        .filter(|p| !name_map.contains_key(p))
+        .collect();
+    if !missing_after_name_service.is_empty() {
+        for (p, full) in resolve_names_locally(&missing_after_name_service, &tokens.puuid).await {
+            name_map.entry(p).or_insert(full);
+        }
+    }
+
+    // Fallback 2: match history for any player still unresolved.
     let missing_puuids: Vec<String> = raw_players
         .iter()
         .map(|p| p.0.clone())
@@ -2294,7 +2487,11 @@ pub async fn fetch_live_match(
         .filter(|p| p.party_id.is_none())
         .map(|p| p.puuid.clone())
         .collect();
-    if ungrouped_puuids.len() >= 2 {
+    // Skip during pregame: probing recent match history/details sequentially
+    // delays the whole roster response, which is exactly when speed matters
+    // (enemy team appearing as core-game provisions). Party bars for enemies
+    // fill in once the match is in-game.
+    if phase != "pregame" && ungrouped_puuids.len() >= 2 {
         let mut co_party_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         let ungrouped_set: std::collections::HashSet<String> = ungrouped_puuids.iter().cloned().collect();
         // Probe up to 4 ungrouped players' latest match to catch duos/trios on enemy team

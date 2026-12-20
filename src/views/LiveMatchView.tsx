@@ -179,7 +179,14 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
   const selectedAccount =
     accounts.find((a) => a.id === selectedId) || activeAccount || accounts[0] || null;
 
+  // Prevent overlapping polls: fetch_live_match can take longer than the poll
+  // interval, and a slow older response resolving after a newer one would
+  // briefly revert the roster (e.g. hide the enemy team again right after
+  // core-game provisions at the end of agent select).
+  const syncInFlightRef = useRef(false);
+
   const syncAll = async (acc: Account | null = selectedAccount, silent = false) => {
+    if (silent && syncInFlightRef.current) return;
     if (!acc || !acc.profileId) {
       if (!silent) {
         setError("No saved session for this account. Sign in again to check live stats.");
@@ -189,6 +196,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
       return;
     }
 
+    syncInFlightRef.current = true;
     if (!silent) setLoading(true);
     setError(null);
     try {
@@ -245,6 +253,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
     } catch (err) {
       if (!silent) setError(String(err));
     } finally {
+      syncInFlightRef.current = false;
       if (!silent) setLoading(false);
     }
   };
@@ -252,12 +261,16 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
   useEffect(() => {
     if (!selectedAccount) return;
     syncAll(selectedAccount, false);
-    const intervalMs = partyData?.state === "MATCHMAKING" ? 2500 : 5000;
+    // Poll fast while queueing / in agent select so the full enemy roster
+    // appears as soon as core-game provisions (the backend checks core-game
+    // before pregame on every call), instead of up to 5s later.
+    const intervalMs =
+      partyData?.state === "MATCHMAKING" || matchData?.phase === "pregame" ? 2000 : 5000;
     const timer = setInterval(() => {
       syncAll(selectedAccount, true);
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [selectedAccount?.id, partyData?.state]);
+  }, [selectedAccount?.id, partyData?.state, matchData?.phase]);
 
   // Load agent abilities & weapon skins catalog once for inline lineups + player loadout inspector
   useEffect(() => {

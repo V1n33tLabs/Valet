@@ -337,7 +337,10 @@ export function AccountProfileModal({
                   {liveMatch.players.map((p) => {
                     const agent = p.agentId ? resolvedAgents[p.agentId] : undefined;
                     const isBlue = p.teamId === "Blue";
-                    const displayName = p.incognito ? `${agent?.name ?? "Player"} (Hidden)` : p.riotId;
+                    // Always show the resolved Riot ID, even for incognito
+                    // (streamer-mode) players — the backend resolves every
+                    // PUUID via name-service regardless of the Incognito flag.
+                    const displayName = p.riotId;
                     return (
                       <div
                         key={p.puuid}
@@ -361,6 +364,7 @@ export function AccountProfileModal({
                             </p>
                             <p className="text-[10px] font-mono text-gray-400">
                               {p.level > 0 ? `Lvl ${p.level}` : "Lvl Hidden"}
+                              {p.incognito ? " • Hidden in-game" : ""}
                             </p>
                           </div>
                         </div>
