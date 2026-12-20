@@ -6,6 +6,7 @@ import { DashboardView } from "./views/DashboardView";
 import { AccountsView } from "./views/AccountsView";
 import { LiveMatchView } from "./views/LiveMatchView";
 import { MatchHistoryView } from "./views/MatchHistoryView";
+import { MmrCheckerView } from "./views/MmrCheckerView";
 import { LoadoutView } from "./views/LoadoutView";
 import { ShopView } from "./views/ShopView";
 import { StrategiesView } from "./views/StrategiesView";
@@ -389,6 +390,7 @@ export function App() {
     loadout: "LOADOUT",
     "player-search": "PLAYER SEARCH",
     matches: "MATCH HISTORY",
+    mmr: "MMR CHECKER",
     memo: "MEMO",
     activity: "ACTIVITY",
     shop: "SHOP",
@@ -546,6 +548,10 @@ export function App() {
 
               {view === "matches" && (
                 <MatchHistoryView accounts={accounts} activeAccount={activeAccount} />
+              )}
+
+              {view === "mmr" && (
+                <MmrCheckerView accounts={accounts} activeAccount={activeAccount} />
               )}
 
               {view === "memo" && <MemoView />}

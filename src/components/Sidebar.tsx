@@ -8,6 +8,7 @@ import {
   Briefcase,
   Search,
   History,
+  Gauge,
   FileText,
   ShoppingBag,
   MessageSquare,
@@ -31,6 +32,7 @@ export type AppView =
   | "loadout"
   | "player-search"
   | "matches"
+  | "mmr"
   | "memo"
   | "activity"
   | "shop"
@@ -86,6 +88,7 @@ export function Sidebar({
         { id: "loadout", label: "Loadout", icon: Briefcase },
         { id: "player-search", label: "Player Search", icon: Search },
         { id: "matches", label: "Match History", icon: History },
+        { id: "mmr", label: "MMR Checker", icon: Gauge },
         { id: "memo", label: "Memo", icon: FileText },
       ],
     },

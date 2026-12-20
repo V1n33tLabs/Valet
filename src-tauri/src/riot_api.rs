@@ -1685,7 +1685,9 @@ async fn fetch_match_history_for_puuid(
         .cloned()
         .unwrap_or_default();
 
-    let mut entries = Vec::new();
+    // Fetch per-match details in parallel: sequentially this was the slowest
+    // part of match history / MMR analysis (one round-trip per match).
+    let mut handles = Vec::new();
     for m in matches_arr.into_iter().take(count.unwrap_or(8) as usize) {
         let match_id = match m["MatchID"].as_str() {
             Some(id) if !id.is_empty() => id.to_string(),
@@ -1705,6 +1707,11 @@ async fn fetch_match_history_for_puuid(
         };
         let rr_change = rr_map.get(&match_id).copied().unwrap_or(0);
         let start_time_ms = m["GameStartTime"].as_u64().unwrap_or(0);
+        let client = client.clone();
+        let headers = headers.clone();
+        let pd_base = pd_base.clone();
+        let subject_puuid = subject_puuid.to_string();
+        handles.push(tokio::spawn(async move {
 
         let mut map_id = String::new();
         let mut agent_id = None;
@@ -1726,7 +1733,7 @@ async fn fetch_match_history_for_puuid(
                 let mut my_team = String::new();
                 if let Some(players) = md_json["players"].as_array() {
                     for p in players {
-                        if p["subject"].as_str() == Some(subject_puuid) {
+                        if p["subject"].as_str() == Some(subject_puuid.as_str()) {
                             agent_id = p["characterId"].as_str().map(|s| s.to_string());
                             my_team = p["teamId"].as_str().unwrap_or("").to_string();
                             kills = p["stats"]["kills"].as_u64().unwrap_or(0) as u32;
@@ -1751,7 +1758,7 @@ async fn fetch_match_history_for_puuid(
             }
         }
 
-        entries.push(MatchHistoryEntry {
+        MatchHistoryEntry {
             match_id,
             map_id,
             queue,
@@ -1765,7 +1772,14 @@ async fn fetch_match_history_for_puuid(
             won,
             rr_change,
             start_time_ms,
-        });
+        }
+        }));
+    }
+    let mut entries = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(entry) = h.await {
+            entries.push(entry);
+        }
     }
 
     Ok(entries)
