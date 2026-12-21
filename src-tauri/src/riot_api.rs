@@ -1703,19 +1703,20 @@ async fn fetch_match_history_for_puuid(
 
     // 1. Fetch competitive updates to map MatchID -> RankedRatingEarned
     let mut rr_map = std::collections::HashMap::<String, i32>::new();
-    let cu_url = format!(
-        "{}/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex={}&queue=competitive",
-        pd_base,
-        subject_puuid,
-        end.max(20)
-    );
+    // competitiveupdates rejects endIndex above 20, so cap it there and
+    // retry a few parameter shapes until one returns RR data.
     for url in [
-        cu_url.clone(),
         format!(
-            "{}/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex={}",
-            pd_base,
-            subject_puuid,
-            end.max(30)
+            "{}/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex=20&queue=competitive",
+            pd_base, subject_puuid
+        ),
+        format!(
+            "{}/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex=20",
+            pd_base, subject_puuid
+        ),
+        format!(
+            "{}/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex=10&queue=competitive",
+            pd_base, subject_puuid
         ),
     ] {
         if !rr_map.is_empty() {
