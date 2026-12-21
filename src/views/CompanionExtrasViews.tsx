@@ -5,11 +5,8 @@ import {
   Award,
   Search,
   Activity,
-  Users,
   MessageSquare,
   Loader2,
-  Copy,
-  Check,
   X,
   Flag,
   Calendar,
@@ -24,64 +21,6 @@ import { getRankColor, getRankIconUrl, getRankLabel, getUniqueAccountCard } from
 interface AccountAwareProps {
   accounts: Account[];
   activeAccount: Account | null;
-}
-
-export function FriendsView({ accounts }: AccountAwareProps) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const copyId = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1500);
-  };
-
-  return (
-    <div className="h-full overflow-y-auto p-6 space-y-5">
-      <PageHero
-        badge="SOCIAL"
-        title="Friends & chat."
-        subtitle="Good company matters, during and after the match."
-      />
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-        {accounts.map((acc) => {
-          const riot = acc.riotId || acc.displayName;
-          return (
-            <div
-              key={acc.id}
-              className="rounded-xl bg-[#0d0e14] border border-white/[0.06] p-4 flex items-center justify-between"
-            >
-              <div>
-                <div className="text-sm font-bold text-white">{riot}</div>
-                <div className="text-[11px] text-gray-400">
-                  {acc.region ?? "AP"} •{" "}
-                  {getRankLabel(
-                    acc.overview?.rank?.tier ?? "Unranked",
-                    acc.overview?.rank?.division ?? 0
-                  )}
-                </div>
-              </div>
-              <button
-                onClick={() => copyId(riot, acc.id)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-semibold text-gray-200"
-              >
-                {copiedId === acc.id ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                {copiedId === acc.id ? "Copied" : "Copy ID"}
-              </button>
-            </div>
-          );
-        })}
-        {accounts.length === 0 && (
-          <div className="rounded-xl bg-[#0d0e14] border border-white/[0.06] p-8 text-center col-span-2 text-xs text-gray-400">
-            <Users className="w-8 h-8 text-gray-600 mx-auto mb-2" />
-            Add accounts to manage Riot IDs quickly.
-          </div>
-        )}
-      </div>
-    </div>
-  );
 }
 
 export function AiAnalysisView({

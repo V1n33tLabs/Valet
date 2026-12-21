@@ -187,7 +187,7 @@ export function SettingsView({
           <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#ff4655]">
             MAKE VALET YOURS
           </div>
-          <h1 className="text-2xl font-black text-white tracking-tight">Settings</h1>
+          <h1 className="text-2xl font-black tracking-tight text-gradient-riot">⚙️ Settings</h1>
           <p className="text-xs text-gray-400">
             A few small adjustments. A better fit for you.
           </p>

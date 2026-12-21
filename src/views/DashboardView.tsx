@@ -157,7 +157,8 @@ export function DashboardView({
   return (
     <div className="h-full overflow-y-auto lg:overflow-hidden p-3.5 flex flex-col gap-3">
       {/* Top Player Identity Hero Card */}
-      <div className="rounded-2xl border border-white/[0.07] bg-[#0d0e14] p-3.5 space-y-2.5 shrink-0">
+      <div className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0d0e14] p-3.5 space-y-2.5 shrink-0 shadow-[0_12px_40px_rgba(0,0,0,0.45)]">
+        <div className="absolute top-0 left-0 right-0 h-[2px] shimmer-line" />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3.5">
             {cardUrl ? (

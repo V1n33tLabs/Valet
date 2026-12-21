@@ -134,7 +134,7 @@ export function StrategiesView() {
             <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-amber-300">
               PRO UNLOCKED • STRATEGY LIBRARY
             </div>
-            <h1 className="text-2xl font-black text-white mt-0.5">All Playbooks</h1>
+            <h1 className="text-2xl font-black mt-0.5 text-gradient-riot">📋 All Playbooks</h1>
             <p className="text-xs text-gray-400">
               Pick any map to open the interactive 2D Strategy Board with drawing tools &amp; agent tokens.
             </p>

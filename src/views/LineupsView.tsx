@@ -339,7 +339,7 @@ export function LineupsView() {
           <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#ff4655]">
             COMMUNITY LINEUPS
           </div>
-          <h1 className="text-2xl font-black text-white mt-0.5">Lineups.</h1>
+          <h1 className="text-2xl font-black mt-0.5 text-gradient-riot">🎯 Lineups.</h1>
           <p className="text-xs text-gray-400">
             {mapFilter
               ? "Open a lineup to see its images and steps."

@@ -2088,7 +2088,6 @@ pub async fn fetch_live_match(
     let mut raw_players: Vec<(String, Option<String>, String, u32, bool, Option<String>)> = Vec::new();
 
     // 1. Check Core-Game (in-game)
-    let mut core_status = 0u16;
     let mut current_match_id = String::new();
     if let Ok(resp) = client
         .get(format!("{}/core-game/v1/players/{}", glz_base, tokens.puuid))
@@ -2096,7 +2095,6 @@ pub async fn fetch_live_match(
         .send()
         .await
     {
-        core_status = resp.status().as_u16();
         if resp.status().is_success() {
             if let Ok(json) = resp.json::<Value>().await {
                 if let Some(match_id) = json["MatchID"].as_str() {

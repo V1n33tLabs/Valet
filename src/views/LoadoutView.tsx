@@ -327,7 +327,7 @@ export function LoadoutView({ accounts, activeAccount }: LoadoutViewProps) {
           )}
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-lg font-black text-white tracking-tight">Current loadout</h1>
+              <h1 className="text-lg font-black tracking-tight text-gradient-riot">🎒 Current loadout</h1>
               <span
                 className={`px-2 py-0.5 rounded text-[9px] font-black uppercase border ${
                   loadout
