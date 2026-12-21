@@ -776,30 +776,36 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
                   return (
                     <div
                       key={m.matchId}
-                      className={`rounded-xl border overflow-hidden ${
+                      className={`group relative rounded-xl border overflow-hidden ${
                         draw
-                          ? "border-white/[0.07] bg-white/[0.02]"
+                          ? "border-white/[0.07]"
                           : m.won
-                            ? "border-emerald-500/25 bg-emerald-500/[0.05]"
-                            : "border-[#ff4655]/25 bg-[#ff4655]/[0.05]"
+                            ? "border-emerald-500/25"
+                            : "border-[#ff4655]/25"
                       }`}
                     >
-                      <div className="relative h-12">
-                        {map?.listViewUrl ? (
-                          <img
-                            src={map.listViewUrl}
-                            alt={map.name}
-                            className="absolute inset-0 w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="absolute inset-0 bg-white/[0.05]" />
-                        )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
-                        <span className="absolute bottom-1.5 left-2 text-[11px] font-black text-white">
+                      {map?.splashUrl || map?.listViewUrl ? (
+                        <img
+                          src={map.splashUrl || map.listViewUrl || ""}
+                          alt={map.name}
+                          className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                        />
+                      ) : (
+                        <div className="absolute inset-0 bg-white/[0.05]" />
+                      )}
+                      <div
+                        className={`absolute inset-0 bg-gradient-to-t ${
+                          draw
+                            ? "from-black/90 via-black/60 to-black/25"
+                            : m.won
+                              ? "from-black/90 via-emerald-950/55 to-black/20"
+                              : "from-black/90 via-[#2a0a10]/60 to-black/20"
+                        }`}
+                      />
+                      <div className="relative px-2.5 py-2.5 text-center">
+                        <p className="text-[11px] font-black text-white text-left drop-shadow">
                           {map?.name ?? "Unknown"}
-                        </span>
-                      </div>
-                      <div className="px-2.5 py-2.5 text-center">
+                        </p>
                         {agent?.iconUrl ? (
                           <img
                             src={agent.iconUrl}
@@ -809,7 +815,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
                         ) : (
                           <div className="w-8 h-8 rounded-lg bg-white/[0.06] mx-auto" />
                         )}
-                        <p className="text-[11px] font-semibold text-gray-300 mt-1.5">
+                        <p className="text-[11px] font-semibold text-gray-100 mt-1.5">
                           {agent?.name ?? "Agent"}
                         </p>
                         <p
@@ -823,7 +829,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
                         >
                           {draw ? "DRAW" : m.won ? "WIN" : "LOSS"}
                         </p>
-                        <p className="text-[11px] text-gray-400 mt-0.5">
+                        <p className="text-[11px] text-gray-200 mt-0.5">
                           {m.teamScore}–{m.enemyScore}
                         </p>
                         <p
@@ -837,7 +843,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
                         >
                           {signed(m.rrChange)} RR
                         </p>
-                        <p className="text-[10px] text-gray-600 mt-0.5">
+                        <p className="text-[10px] text-gray-400 mt-0.5">
                           {fmtDate(m.startTimeMs)}
                         </p>
                       </div>
