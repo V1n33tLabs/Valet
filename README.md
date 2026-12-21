@@ -24,6 +24,7 @@
   - **Player Scout** drawer with accurate current & career peak ranks, recent performance, rank history, top agents, and match history.
   - **Weapon Loadout Inspector** showing equipped skins, buddies, sprays, and flexes.
   - Toggleable non-focus-stealing **Live Overlay** (`Alt+Shift+D` default, customizable).
+- 📈 **MMR Checker & AI Overview**: Hidden-MMR verdict with gauge and estimated MMR rank, RR chart, performance vs lobby, and a deeper AI breakdown of your recent games (ACS/ADR/HS/KAST, agent & map pools, strengths and leaks).
 - 🗺️ **Lineups & Setups**: Interactive map & agent lineups with step-by-step images and video playback.
 - 📊 **Match History & Player Search**: Full match breakdowns (scoreboard, performance, economy, round timeline) and Riot ID lookup.
 - 🛒 **Daily Store & Night Market**: View daily weapon skins, bundles, and accessories with full previews.
@@ -40,8 +41,8 @@ Download the latest release from the [**Releases**](https://github.com/V1n33tLab
 
 | File | Type | Description |
 |---|---|---|
-| `Valet_3.1.0_x64-setup.exe` | **Installer (Recommended)** | NSIS setup installer that adds desktop & Start Menu shortcuts |
-| `Valet_3.1.0_x64_en-US.msi` | **MSI Package** | Windows Installer package |
+| `Valet_3.3.0_x64-setup.exe` | **Installer (Recommended)** | NSIS setup installer that adds desktop & Start Menu shortcuts |
+| `Valet_3.3.0_x64_en-US.msi` | **MSI Package** | Windows Installer package |
 | `Valet.exe` | **Portable** | Standalone executable, run anywhere without installation |
 
 ---
