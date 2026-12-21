@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Activity,
   BarChart3,
-  ExternalLink,
   Lightbulb,
   Loader2,
   RefreshCw,
@@ -445,13 +443,6 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
                   ))}
                 </select>
               )}
-              <button
-                onClick={() => openUrl("https://mmrvalorant.com").catch(() => {})}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-semibold text-gray-300 transition-colors"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                mmrvalorant.com
-              </button>
               <button
                 onClick={() => load(selectedAccount, true)}
                 disabled={loading}
