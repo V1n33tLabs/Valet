@@ -412,7 +412,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
       side: apiSide,
       abilities,
       startResults: 0,
-      numResults: 5,
+      numResults: 15,
     })
       .then((res) => {
         if (cancelled) return;
@@ -1013,8 +1013,8 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
       {subTab === "live" ? (
         matchData?.inMatch ? (
           <div className="space-y-4">
-            {/* Inline Lineups/Setups Widget matching ValoCoach 2.mp4 (hidden in Deathmatch) */}
-            {matchData.queueId.toLowerCase() !== "deathmatch" && (
+            {/* Inline Lineups/Setups Widget (hidden in DM, Team DM, Skirmish, Escalation, Snowball) */}
+            {!/(deathmatch|hurm|tdm|teamdm|skirmish|ggteam|escalation|snowball)/i.test(matchData.queueId) && (
             <div className="rounded-2xl bg-[#0d0e14] border border-white/[0.07] p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
@@ -1079,7 +1079,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                   </div>
                 ) : liveLineups.length === 0 ? (
                   <div className="text-xs text-gray-400 bg-[#090a0f] rounded-xl p-3 border border-white/[0.05]">
-                    No {lineupType}s found for this side â€” try switching to &quot;All sides&quot;.
+                    No {lineupType}s found for this side — try switching to &quot;All sides&quot;.
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -1339,7 +1339,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                 Not currently in Agent Select or a match.
               </h2>
               <p className="text-xs text-gray-400 mt-1">
-                Auto-refreshing every 5 seconds â€” as soon as a match pops, all 10 players&apos; ranks and peak ranks will appear here.
+                Auto-refreshing every 5 seconds — as soon as a match pops, all 10 players&apos; ranks and peak ranks will appear here.
               </p>
             </div>
           </div>
@@ -1869,13 +1869,13 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                   </div>
                   <div className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.04]">
                     <div className="text-base font-black text-white font-mono">
-                      {quickStats && quickStats.ps > 0 ? quickStats.ps : "â€”"}
+                      {quickStats && quickStats.ps > 0 ? quickStats.ps : "—"}
                     </div>
                     <div className="text-[10px] text-gray-500">Avg PS</div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.04]">
                     <div className="text-base font-black text-amber-300 font-mono">
-                      {quickStats && quickStats.games > 0 ? `${quickStats.hsPct}%` : "â€”"}
+                      {quickStats && quickStats.games > 0 ? `${quickStats.hsPct}%` : "—"}
                     </div>
                     <div className="text-[10px] text-gray-500">Headshot %</div>
                   </div>

@@ -65,6 +65,11 @@ interface MatchHistoryViewProps {
   activeAccount: Account | null;
 }
 
+const SCOUT_SESSION_CACHE = new Map<
+  string,
+  { matches: MatchHistoryEntry[]; rankProfile: PlayerRankProfile | null }
+>();
+
 export function MatchHistoryView({ accounts, activeAccount }: MatchHistoryViewProps) {
   const [selectedId, setSelectedId] = useState<string>(
     activeAccount?.id || accounts[0]?.id || ""
@@ -111,9 +116,18 @@ export function MatchHistoryView({ accounts, activeAccount }: MatchHistoryViewPr
 
   const openScoutPlayer = (puuid: string, riotId: string, agentId?: string) => {
     setScoutPlayer({ puuid, riotId, agentId });
+    setScoutVisibleCount(5);
+
+    const cached = SCOUT_SESSION_CACHE.get(puuid);
+    if (cached) {
+      setScoutMatches(cached.matches);
+      setScoutRankProfile(cached.rankProfile);
+      setScoutLoading(false);
+      return;
+    }
+
     setScoutMatches([]);
     setScoutRankProfile(null);
-    setScoutVisibleCount(5);
     setScoutLoading(true);
     Promise.all([
       invoke<MatchHistoryEntry[]>("fetch_player_scout", {
@@ -130,6 +144,9 @@ export function MatchHistoryView({ accounts, activeAccount }: MatchHistoryViewPr
       .then(async ([entries, rankProf]) => {
         setScoutMatches(entries);
         setScoutRankProfile(rankProf);
+        if (entries.length > 0 || rankProf) {
+          SCOUT_SESSION_CACHE.set(puuid, { matches: entries, rankProfile: rankProf });
+        }
         const mIds = Array.from(new Set(entries.map((m) => m.mapId).filter(Boolean)));
         const aIds = Array.from(new Set(entries.map((m) => m.agentId).filter((id): id is string => Boolean(id))));
         const [mRes, maRes, aRes] = await Promise.all([

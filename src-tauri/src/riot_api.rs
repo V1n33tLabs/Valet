@@ -1760,8 +1760,9 @@ async fn fetch_match_history_for_puuid(
         .cloned()
         .unwrap_or_default();
 
-    // Fetch per-match details in parallel: sequentially this was the slowest
-    // part of match history / MMR analysis (one round-trip per match).
+    // Fetch per-match details with bounded concurrency (max 3 in-flight) so we
+    // stay fast without triggering Riot PD 429 rate-limits (which caused 0/0/0 entries).
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(3));
     let mut handles = Vec::new();
     for m in matches_arr.into_iter().take(count.unwrap_or(8) as usize) {
         let match_id = match m["MatchID"].as_str() {
@@ -1786,7 +1787,9 @@ async fn fetch_match_history_for_puuid(
         let headers = headers.clone();
         let pd_base = pd_base.clone();
         let subject_puuid = subject_puuid.to_string();
+        let sem = sem.clone();
         handles.push(tokio::spawn(async move {
+        let _permit = sem.acquire_owned().await.ok();
 
         let mut map_id = String::new();
         let mut agent_id = None;
@@ -1797,12 +1800,21 @@ async fn fetch_match_history_for_puuid(
         let mut enemy_score = 0u32;
         let mut won = rr_change > 0;
 
-        if let Ok(md_resp) = client
-            .get(format!("{}/match-details/v1/matches/{}", pd_base, match_id))
-            .headers(headers.clone())
-            .send()
-            .await
-        {
+        let url = format!("{}/match-details/v1/matches/{}", pd_base, match_id);
+        let mut md_resp_opt = None;
+        for attempt in 0..2 {
+            if let Ok(resp) = client.get(&url).headers(headers.clone()).send().await {
+                if resp.status().as_u16() == 429 && attempt == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    continue;
+                }
+                if resp.status().is_success() {
+                    md_resp_opt = Some(resp);
+                }
+                break;
+            }
+        }
+        if let Some(md_resp) = md_resp_opt {
             if let Ok(md_json) = md_resp.json::<Value>().await {
                 map_id = md_json["matchInfo"]["mapId"].as_str().unwrap_or("").to_string();
                 let mut my_team = String::new();
@@ -2158,9 +2170,6 @@ pub async fn fetch_live_match(
                                 current_match_id = match_id.to_string();
                                 map_id = m_json["MapID"].as_str().unwrap_or("").to_string();
                                 queue_id = m_json["QueueID"].as_str().unwrap_or("unrated").to_string();
-                                    } else {
-                                    }
-                                }
                                 if let Some(arr) = m_json["AllyTeam"]["Players"].as_array() {
                                     for p in arr {
                                         let subj = p["Subject"].as_str().unwrap_or("").to_string();
@@ -2322,7 +2331,7 @@ pub async fn fetch_live_match(
                                                                                 // or one entry per occupant. Harvest
                                                                                 // every non-ally puuid found anywhere
                                                                                 // in the conversation object.
-                                                                                let mut harvest = |ep: &str, raw: &mut Vec<(String, Option<String>, String, u32, bool, Option<String>)>, seen: &mut std::collections::HashSet<String>| {
+                                                                                let harvest = |ep: &str, raw: &mut Vec<(String, Option<String>, String, u32, bool, Option<String>)>, seen: &mut std::collections::HashSet<String>| {
                                                                                     if !ep.is_empty() && !ally_set.contains(ep) && seen.insert(ep.to_string()) {
                                                                                         raw.push((ep.to_string(), None, "Red".to_string(), 0, false, None));
                                                                                     }
@@ -3003,12 +3012,36 @@ pub async fn fetch_account_loadout(
     );
 
     let pd_base = format!("https://pd.{}.a.pvp.net", shard);
-    let resp = client
-        .get(format!("{}/personalization/v3/players/{}/playerloadout", pd_base, tokens.puuid))
-        .headers(headers.clone())
-        .send()
-        .await
-        .map_err(|e| format!("Failed to fetch loadout: {}", e))?;
+    let mut last_err = String::new();
+    let mut loadout_resp = None;
+    for endpoint in [
+        format!("{}/personalization/v3/players/{}/playerloadout", pd_base, tokens.puuid),
+        format!("{}/personalization/v2/players/{}/playerloadout", pd_base, tokens.puuid),
+    ] {
+        for attempt in 0..2 {
+            match client.get(&endpoint).headers(headers.clone()).send().await {
+                Ok(r) if r.status().is_success() => {
+                    loadout_resp = Some(r);
+                    break;
+                }
+                Ok(r) => {
+                    last_err = format!("HTTP {} from loadout endpoint", r.status());
+                    break;
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                    if attempt == 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    }
+                }
+            }
+        }
+        if loadout_resp.is_some() {
+            break;
+        }
+    }
+    let resp = loadout_resp
+        .ok_or_else(|| format!("Failed to fetch loadout: {}", last_err))?;
 
     let json: Value = resp
         .json()

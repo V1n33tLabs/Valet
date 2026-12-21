@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, UserPlus, LogIn, Download, Loader2, AlertCircle, CheckCircle2, Info } from "lucide-react";
+import { X, UserPlus, LogIn, Download, Loader2, AlertCircle, AlertTriangle, CheckCircle2, Info } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import type { FetchedAccountData } from "../types/account";
 
@@ -212,6 +212,10 @@ export function AddAccountModal({ open, onClose, riotClientPath, onCaptured }: A
                     {loading === "fresh" ? <Loader2 size={15} className="animate-spin" /> : <LogIn size={15} />}
                     {step === "waiting" ? "Re-open Riot Client" : "Sign In to New Account"}
                   </button>
+                  <p className="flex items-center justify-center gap-1.5 text-[11px] text-amber-300/90 text-center">
+                    <AlertTriangle size={12} className="shrink-0" />
+                    <span>This will log out of your current logged-in account.</span>
+                  </p>
 
                   <button
                     onClick={handleCapture}

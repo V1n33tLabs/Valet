@@ -8,7 +8,9 @@ const RIOT_PATH_KEY = "assist_lite_riot_path";
 function loadAccounts(): Account[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    const parsed: Account[] = raw ? JSON.parse(raw) : [];
+    // Clear stale sessionExpired flags on fresh launch; real expiries surface on actual refresh/401.
+    return parsed.map((a) => (a.sessionExpired ? { ...a, sessionExpired: false } : a));
   } catch {
     return [];
   }
