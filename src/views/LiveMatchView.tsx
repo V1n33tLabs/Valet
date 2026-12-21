@@ -37,6 +37,44 @@ import {
 import { getRankColor, getRankIconUrl, getRankLabel } from "../utils/rankHelpers";
 import { PageHero } from "../components/PageHero";
 
+
+type ScoutCacheEntry = {
+  matches: MatchHistoryEntry[];
+  rankProfile: any;
+  maps: Record<string, string>;
+  mapAssets: Record<string, ResolvedMapAsset>;
+  agents: Record<string, ResolvedAgent>;
+  fetchedAt: number;
+};
+
+const SCOUT_CACHE_KEY = "valet-scout-cache-v1";
+const SCOUT_CACHE_TTL_MS = 30 * 60 * 1000;
+
+const scoutCacheStore: Record<string, ScoutCacheEntry> = (() => {
+  try {
+    const raw = localStorage.getItem(SCOUT_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, ScoutCacheEntry>;
+    const now = Date.now();
+    for (const key of Object.keys(parsed)) {
+      if (now - (parsed[key]?.fetchedAt ?? 0) > SCOUT_CACHE_TTL_MS) {
+        delete parsed[key];
+      }
+    }
+    return parsed;
+  } catch {
+    return {};
+  }
+})();
+
+function persistScoutCache() {
+  try {
+    localStorage.setItem(SCOUT_CACHE_KEY, JSON.stringify(scoutCacheStore));
+  } catch {
+    // Storage full/unavailable: in-memory cache still applies.
+  }
+}
+
 interface LiveMatchViewProps {
   accounts: Account[];
   activeAccount: Account | null;
@@ -143,19 +181,6 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
   const [scoutMapAssets, setScoutMapAssets] = useState<Record<string, ResolvedMapAsset>>({});
   const [scoutAgents, setScoutAgents] = useState<Record<string, ResolvedAgent>>({});
   const [scoutVisibleCount, setScoutVisibleCount] = useState<number>(5);
-  const scoutCacheRef = useRef<
-    Record<
-      string,
-      {
-        matches: MatchHistoryEntry[];
-        rankProfile: typeof scoutRankProfile;
-        maps: Record<string, string>;
-        mapAssets: Record<string, ResolvedMapAsset>;
-        agents: Record<string, ResolvedAgent>;
-        fetchedAt: number;
-      }
-    >
-  >({});
 
   const [liveLoadout, setLiveLoadout] = useState<{
     playerCardId?: string | null;
@@ -425,8 +450,8 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
     setScoutVisibleCount(5);
     setScoutError(false);
 
-    const cached = scoutCacheRef.current[player.puuid];
-    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 10 * 60 * 1000) {
+    const cached = scoutCacheStore[player.puuid];
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < SCOUT_CACHE_TTL_MS) {
       setScoutMatches(cached.matches);
       setScoutRankProfile(cached.rankProfile);
       setScoutMaps(cached.maps);
@@ -473,7 +498,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
           setScoutAgents(nextAgents);
 
           if (entries.length > 0 || nextRank) {
-            scoutCacheRef.current[player.puuid] = {
+            scoutCacheStore[player.puuid] = {
               matches: entries,
               rankProfile: nextRank,
               maps: nextMaps,
@@ -481,6 +506,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
               agents: nextAgents,
               fetchedAt: Date.now(),
             };
+            persistScoutCache();
           }
         } else {
           setScoutError(true);
