@@ -216,7 +216,9 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
       else e.l += 1;
       byMap.set(name, e);
     }
-    const mapRows = [...byMap.values()].map((e) => ({
+    const mapRows = [...byMap.values()]
+      .filter((e) => e.name !== "Unknown")
+      .map((e) => ({
       ...e,
       games: e.w + e.l + e.d,
       winRate: e.w + e.l > 0 ? e.w / (e.w + e.l) : 0,
@@ -271,7 +273,17 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
       if (!d?.players?.length) continue;
       const self =
         d.players.find((p) => selfPuuid && p.puuid === selfPuuid) ??
-        d.players.find((p) => selfRiotId && p.riotId?.toLowerCase() === selfRiotId);
+        d.players.find((p) => selfRiotId && p.riotId?.toLowerCase() === selfRiotId) ??
+        // Alt accounts can carry a stale/missing PUUID; the history entry's
+        // agent + K/D uniquely identifies the player in most lobbies.
+        d.players.find(
+          (p) =>
+            m.agentId &&
+            p.agentId === m.agentId &&
+            p.kills === m.kills &&
+            p.deaths === m.deaths &&
+            (m.kills > 0 || m.deaths > 0)
+        );
       if (!self) continue;
       const lobbyAcs =
         d.players.reduce((a, p) => a + (p.acs || 0), 0) / d.players.length;
@@ -309,6 +321,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
       agentRows,
       perf,
       winRate: wins + losses > 0 ? wins / (wins + losses) : 0,
+      rrDataCount: matches.filter((m) => m.rrChange !== 0).length,
     };
   }, [matches, maps, details, selectedAccount?.puuid, selectedAccount?.riotId]);
 
@@ -323,17 +336,45 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
   const rrEdge = stats.avgGain - Math.abs(stats.avgLoss);
   const carrying =
     !!stats.perf && stats.perf.lobbyAcs > 0 && stats.perf.acs >= stats.perf.lobbyAcs * 1.12;
-  const verdict: "higher" | "matches" | "lower" | "unknown" = !hasRrData
+  // Scored verdict: a hard threshold bucket put almost every normal account
+  // in "matches". Combine RR edge, gain level, win rate, net RR pace and
+  // lobby performance into one score, then grade it.
+  const perfEdge =
+    stats.perf && stats.perf.lobbyAcs > 0
+      ? Math.max(-6, Math.min(6, (stats.perf.acs / stats.perf.lobbyAcs - 1) * 20))
+      : 0;
+  const mmrScore =
+    rrEdge +
+    (stats.avgGain - 20) * 0.5 +
+    (stats.winRate - 0.5) * 10 +
+    stats.netPerMatch * 0.3 +
+    perfEdge;
+  const verdict:
+    | "much-higher"
+    | "higher"
+    | "matches"
+    | "lower"
+    | "much-lower"
+    | "unknown" = !hasRrData
     ? carrying && stats.wins > stats.losses
       ? "higher"
       : "unknown"
-    : (stats.avgGain >= 22 && Math.abs(stats.avgLoss) <= 16 && rrEdge >= 6) ||
-        (carrying && rrEdge >= 4 && stats.wins > stats.losses)
-      ? "higher"
-      : stats.avgGain > 0 && stats.avgGain <= 16 && Math.abs(stats.avgLoss) >= 18
-        ? "lower"
-        : "matches";
+    : mmrScore >= 18
+      ? "much-higher"
+      : mmrScore >= 7
+        ? "higher"
+        : mmrScore > -7
+          ? "matches"
+          : mmrScore > -18
+            ? "lower"
+            : "much-lower";
   const verdictStyle = {
+    "much-higher": {
+      box: "bg-emerald-500/[0.12] border-emerald-400/40",
+      title: "text-emerald-300",
+      heading: "Your hidden MMR is well above your rank",
+      icon: <TrendingUp className="w-4 h-4 text-emerald-300" />,
+    },
     higher: {
       box: "bg-emerald-500/[0.08] border-emerald-500/25",
       title: "text-emerald-400",
@@ -351,6 +392,12 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
       title: "text-[#ff7885]",
       heading: "Your hidden MMR looks lower than your rank",
       icon: <TrendingDown className="w-4 h-4 text-[#ff7885]" />,
+    },
+    "much-lower": {
+      box: "bg-[#ff4655]/[0.12] border-[#ff4655]/40",
+      title: "text-[#ff9aa4]",
+      heading: "Your hidden MMR is well below your rank",
+      icon: <TrendingDown className="w-4 h-4 text-[#ff9aa4]" />,
     },
     unknown: {
       box: "bg-white/[0.04] border-white/10",
@@ -376,13 +423,13 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
   const nextStep =
     verdict === "unknown"
       ? "Riot didn't return RR changes for these matches, so there's no honest estimate yet. Play a ranked game and refresh."
-      : verdict === "higher"
+      : verdict === "much-higher" || verdict === "higher"
       ? "Your MMR and your performance both point up. Keep queueing; your rank should catch up soon."
-      : verdict === "lower"
-        ? "RR losses are biting harder than wins pay. Focus on consistency and avoid queueing tilted until gains recover."
+      : verdict === "much-lower" || verdict === "lower"
+        ? "RR losses are biting harder than wins pay, and the recent record is dragging MMR down. Focus on consistency and avoid queueing tilted until gains recover."
         : stats.netPerMatch > 0
           ? "Your RR gains and losses are balanced and trending up. A win streak will start pulling your MMR upward."
-          : "Your RR gains and losses are balanced. A win streak will start pulling your MMR upward.";
+          : "Gains and losses are roughly balanced, but the recent record is pulling net RR down. A win streak will start pulling your MMR upward.";
 
   // RR chart geometry (chronological: oldest -> newest)
   const chartMatches = [...matches].reverse();
@@ -537,7 +584,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
                 </p>
                 <p className="text-[11px] text-gray-400 mt-0.5 font-mono">
                   {signed(stats.avgGain)} RR per win • {signed(stats.avgLoss)} RR per loss •
-                  RR data from {matches.length} matches
+                  RR data from {stats.rrDataCount} of {matches.length} matches
                 </p>
               </div>
 
