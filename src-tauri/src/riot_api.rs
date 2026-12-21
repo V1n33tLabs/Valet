@@ -2356,7 +2356,16 @@ pub async fn fetch_live_match(
                                                             .send()
                                                             .await
                                                         {
+                                                            let pstatus = pr.status().as_u16();
                                                             if let Ok(pjson) = pr.json::<Value>().await {
+                                                                if pjson["participants"].as_array().is_none() {
+                                                                    pregame_debug_log(format!(
+                                                                        "chat participants cid={} status={} no-array => {}",
+                                                                        cid,
+                                                                        pstatus,
+                                                                        pjson.to_string().chars().take(1000).collect::<String>()
+                                                                    ));
+                                                                }
                                                                 if let Some(parr) = pjson["participants"].as_array() {
                                                                     pregame_debug_log(format!(
                                                                         "chat participants cid={} count={} => {}",
@@ -2419,9 +2428,15 @@ pub async fn fetch_live_match(
                                                                 ));
                                                                 if let Some(parr) = pjson["participants"].as_array() {
                                                                     for item in parr {
-                                                                        let cid = item["cid"].as_str().unwrap_or("").to_lowercase();
+                                                                        let cid_raw = item["cid"].as_str().unwrap_or("");
+                                                                        let cid = cid_raw.to_lowercase();
                                                                         let ep = item["puuid"].as_str().unwrap_or("").to_string();
-                                                                        if (cid.contains("pregame")
+                                                                        // match_cids already includes the match
+                                                                        // chat room ({uuid}@{shard}.pvp.net),
+                                                                        // whose cid matches none of the
+                                                                        // patterns below.
+                                                                        if (match_cids.iter().any(|x| x == cid_raw)
+                                                                            || cid.contains("pregame")
                                                                             || cid.contains("coregame")
                                                                             || (cid.contains("@ares-") && !cid.contains("parties")))
                                                                             && !ep.is_empty()
