@@ -142,8 +142,20 @@ export function App() {
             },
           });
         })
-        .catch(() => {
-          updateAccount(acc.id, { sessionExpired: true });
+        .catch((err) => {
+          const msg = String(err ?? "").toLowerCase();
+          const isRealExpiry =
+            msg.includes("401") ||
+            msg.includes("unauthorized") ||
+            msg.includes("expired") ||
+            msg.includes("no saved session") ||
+            msg.includes("could not decrypt") ||
+            msg.includes("invalid token") ||
+            msg.includes("re-capture") ||
+            msg.includes("sign in again");
+          if (isRealExpiry) {
+            updateAccount(acc.id, { sessionExpired: true });
+          }
         });
     });
   }, [accounts]);
@@ -177,9 +189,23 @@ export function App() {
         },
       });
       showToast(`Updated stats for ${data.riotId}`);
-    } catch {
-      updateAccount(id, { sessionExpired: true });
-      showToast(`Session expired for ${acc.riotId ?? acc.displayName}. Click Sign In on the card to reconnect.`, true);
+    } catch (err) {
+      const msg = String(err ?? "").toLowerCase();
+      const isRealExpiry =
+        msg.includes("401") ||
+        msg.includes("unauthorized") ||
+        msg.includes("expired") ||
+        msg.includes("no saved session") ||
+        msg.includes("could not decrypt") ||
+        msg.includes("invalid token") ||
+        msg.includes("re-capture") ||
+        msg.includes("sign in again");
+      if (isRealExpiry) {
+        updateAccount(id, { sessionExpired: true });
+        showToast(`Session expired for ${acc.riotId ?? acc.displayName}. Click Sign In on the card to reconnect.`, true);
+      } else {
+        showToast(`Could not refresh ${acc.riotId ?? acc.displayName} right now. Try again.`, true);
+      }
     }
   };
 
