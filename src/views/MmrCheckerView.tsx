@@ -319,8 +319,16 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
   const elo = Math.max(0, (tierId(tier, division) - 3) * 100 + rr);
   const [namePart, tagPart] = (selectedAccount?.riotId ?? "").split("#");
 
-  const verdict: "higher" | "matches" | "lower" =
-    stats.avgGain >= 24 && (stats.avgLoss === 0 || Math.abs(stats.avgLoss) <= 14)
+  const hasRrData = stats.avgGain > 0 || stats.avgLoss < 0;
+  const rrEdge = stats.avgGain - Math.abs(stats.avgLoss);
+  const carrying =
+    !!stats.perf && stats.perf.lobbyAcs > 0 && stats.perf.acs >= stats.perf.lobbyAcs * 1.12;
+  const verdict: "higher" | "matches" | "lower" | "unknown" = !hasRrData
+    ? carrying && stats.wins > stats.losses
+      ? "higher"
+      : "unknown"
+    : (stats.avgGain >= 22 && Math.abs(stats.avgLoss) <= 16 && rrEdge >= 6) ||
+        (carrying && rrEdge >= 4 && stats.wins > stats.losses)
       ? "higher"
       : stats.avgGain > 0 && stats.avgGain <= 16 && Math.abs(stats.avgLoss) >= 18
         ? "lower"
@@ -344,6 +352,12 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
       heading: "Your hidden MMR looks lower than your rank",
       icon: <TrendingDown className="w-4 h-4 text-[#ff7885]" />,
     },
+    unknown: {
+      box: "bg-white/[0.04] border-white/10",
+      title: "text-gray-200",
+      heading: "Hidden MMR estimate unavailable",
+      icon: <Activity className="w-4 h-4 text-gray-400" />,
+    },
   }[verdict];
 
   const matchesToRankUp =
@@ -360,7 +374,9 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
           : "Your lobbies are out-fragging you right now";
 
   const nextStep =
-    verdict === "higher"
+    verdict === "unknown"
+      ? "Riot didn't return RR changes for these matches, so there's no honest estimate yet. Play a ranked game and refresh."
+      : verdict === "higher"
       ? "Your MMR and your performance both point up. Keep queueing; your rank should catch up soon."
       : verdict === "lower"
         ? "RR losses are biting harder than wins pay. Focus on consistency and avoid queueing tilted until gains recover."

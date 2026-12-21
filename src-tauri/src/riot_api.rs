@@ -1709,13 +1709,28 @@ async fn fetch_match_history_for_puuid(
         subject_puuid,
         end.max(20)
     );
-    if let Ok(cu_resp) = client.get(&cu_url).headers(headers.clone()).send().await {
-        if let Ok(cu_json) = cu_resp.json::<Value>().await {
-            if let Some(arr) = cu_json["Matches"].as_array() {
-                for m in arr {
-                    if let Some(id) = m["MatchID"].as_str() {
-                        let rr = m["RankedRatingEarned"].as_i64().unwrap_or(0) as i32;
-                        rr_map.insert(id.to_string(), rr);
+    for url in [
+        cu_url.clone(),
+        format!(
+            "{}/mmr/v1/players/{}/competitiveupdates?startIndex=0&endIndex={}",
+            pd_base,
+            subject_puuid,
+            end.max(30)
+        ),
+    ] {
+        if !rr_map.is_empty() {
+            break;
+        }
+        if let Ok(cu_resp) = client.get(&url).headers(headers.clone()).send().await {
+            if let Ok(cu_json) = cu_resp.json::<Value>().await {
+                if let Some(arr) = cu_json["Matches"].as_array() {
+                    for m in arr {
+                        if let Some(id) = m["MatchID"].as_str() {
+                            let rr = m["RankedRatingEarned"].as_i64().unwrap_or(0) as i32;
+                            if rr != 0 {
+                                rr_map.insert(id.to_string(), rr);
+                            }
+                        }
                     }
                 }
             }
