@@ -762,6 +762,124 @@ export function AiAnalysisView({
                           body: `Use ${topAgent?.name || "your agent"}'s utility to clear angles and protect flanks before swinging. Playing numbers advantage after first blood will push your ${winPct.toFixed(0)}% WR higher.`,
                         };
 
+                  // ---- Round Lab: side split, economy, detectors, swings ----
+                  // Heuristic round win-probability from alive counts (inspired
+                  // by winprob models; no ML, transparent formula).
+                  const winProb = (aliveUs: number, aliveThem: number) =>
+                    1 / (1 + Math.exp(-(aliveUs - aliveThem) * 0.95));
+                  const sideStats = {
+                    attack: { won: 0, total: 0 },
+                    defense: { won: 0, total: 0 },
+                    pistol: { won: 0, total: 0 },
+                  };
+                  const econBuckets: Record<string, { won: number; total: number }> = {
+                    Eco: { won: 0, total: 0 },
+                    Force: { won: 0, total: 0 },
+                    "Full buy": { won: 0, total: 0 },
+                    "Anti-eco": { won: 0, total: 0 },
+                  };
+                  const detectors = {
+                    threwAdvantage: 0,
+                    diedToEco: 0,
+                    chasedAfterKill: 0,
+                    untradedDeaths: 0,
+                    tradeKills: 0,
+                    multiKillRounds: 0,
+                    clutchWins: 0,
+                    exitFrags: 0,
+                    deaths: 0,
+                    kills: 0,
+                  };
+                  const swingState: {
+                    kill: { map: string; round: number; swing: number } | null;
+                    death: { map: string; round: number; swing: number } | null;
+                  } = { kill: null, death: null };
+                  for (const m of matches) {
+                    const d = details[m.matchId];
+                    if (!d?.players?.length || !d.rounds?.length) continue;
+                    const self =
+                      d.players.find((pl) => selected?.puuid && pl.puuid === selected.puuid) ??
+                      d.players.find((pl) => pl.riotId?.toLowerCase() === riotId.toLowerCase()) ??
+                      d.players.find(
+                        (pl) => m.agentId && pl.agentId === m.agentId && pl.kills === m.kills && pl.deaths === m.deaths
+                      );
+                    if (!self) continue;
+                    const teamOf = new Map(d.players.map((pl) => [pl.puuid, pl.teamId]));
+                    const mapName = maps[m.mapId] || "Match";
+                    for (const r of d.rounds) {
+                      const wonRound = r.winningTeam === self.teamId;
+                      const firstHalf = r.roundNum <= 12;
+                      const attackingFirst = self.teamId === "Red";
+                      const attacking = r.roundNum <= 24 ? (firstHalf ? attackingFirst : !attackingFirst) : null;
+                      if (attacking !== null) {
+                        const st = attacking ? sideStats.attack : sideStats.defense;
+                        st.total++; if (wonRound) st.won++;
+                      }
+                      if (r.roundNum === 1 || r.roundNum === 13) {
+                        sideStats.pistol.total++; if (wonRound) sideStats.pistol.won++;
+                      } else {
+                        const myEcon = r.economies.find((e) => e.puuid === self.puuid);
+                        const loadout = myEcon?.loadoutValue ?? 0;
+                        const bucket = loadout < 2000 ? "Eco" : loadout < 3900 ? "Force" : "Full buy";
+                        econBuckets[bucket].total++; if (wonRound) econBuckets[bucket].won++;
+                        const enemyEcon = r.economies.filter((e) => teamOf.get(e.puuid) !== self.teamId);
+                        const enemyAvg = enemyEcon.length
+                          ? enemyEcon.reduce((sum, e) => sum + e.loadoutValue, 0) / enemyEcon.length
+                          : 0;
+                        if (loadout >= 3900 && enemyAvg > 0 && enemyAvg < 2000) {
+                          econBuckets["Anti-eco"].total++; if (wonRound) econBuckets["Anti-eco"].won++;
+                        }
+                      }
+                      // Kill-sequence detectors + swing moments
+                      const kills = [...(r.kills ?? [])].sort((a, b) => a.timeMs - b.timeMs);
+                      const alive = new Map(d.players.map((pl) => [pl.puuid, true]));
+                      const aliveCount = (team: string) =>
+                        d.players.filter((pl) => pl.teamId === team && alive.get(pl.puuid)).length;
+                      const enemyTeam = self.teamId === "Blue" ? "Red" : "Blue";
+                      let myKillsThisRound = 0;
+                      let lastMyKillMs = -Infinity;
+                      let clutchSituation = false;
+                      kills.forEach((k, idx) => {
+                        const beforeUs = aliveCount(self.teamId);
+                        const beforeThem = aliveCount(enemyTeam);
+                        if (k.killerPuuid === self.puuid) {
+                          detectors.kills++; myKillsThisRound++; lastMyKillMs = k.timeMs;
+                          const swing = winProb(beforeUs, beforeThem - 1) - winProb(beforeUs, beforeThem);
+                          if (!swingState.kill || swing > swingState.kill.swing)
+                            swingState.kill = { map: mapName, round: r.roundNum, swing };
+                          if (!wonRound && beforeUs <= 2 && beforeThem >= 4) detectors.exitFrags++;
+                          const tradedMate = kills.some(
+                            (o) => o.victimPuuid !== self.puuid && teamOf.get(o.victimPuuid) === self.teamId &&
+                              o.killerPuuid === k.victimPuuid && k.timeMs - o.timeMs >= 0 && k.timeMs - o.timeMs <= 4000
+                          );
+                          if (tradedMate) detectors.tradeKills++;
+                        }
+                        if (k.victimPuuid === self.puuid) {
+                          detectors.deaths++;
+                          if (beforeUs >= beforeThem + 2) detectors.threwAdvantage++;
+                          if (k.timeMs - lastMyKillMs <= 5000) detectors.chasedAfterKill++;
+                          const killerEcon = r.economies.find((e) => e.puuid === k.killerPuuid)?.loadoutValue ?? 0;
+                          const myLoadout = r.economies.find((e) => e.puuid === self.puuid)?.loadoutValue ?? 0;
+                          if (killerEcon > 0 && killerEcon < 2000 && myLoadout >= 2900) detectors.diedToEco++;
+                          const avenged = kills.slice(idx + 1).some(
+                            (o) => o.victimPuuid === k.killerPuuid && teamOf.get(o.killerPuuid) === self.teamId &&
+                              o.timeMs - k.timeMs <= 4000
+                          );
+                          if (!avenged) detectors.untradedDeaths++;
+                          const drop = winProb(beforeUs, beforeThem) - winProb(beforeUs - 1, beforeThem);
+                          if (!wonRound && (!swingState.death || drop > swingState.death.swing))
+                            swingState.death = { map: mapName, round: r.roundNum, swing: drop };
+                        }
+                        alive.set(k.victimPuuid, false);
+                        if (alive.get(self.puuid) && aliveCount(self.teamId) === 1 && aliveCount(enemyTeam) >= 2)
+                          clutchSituation = true;
+                      });
+                      if (myKillsThisRound >= 3) detectors.multiKillRounds++;
+                      if (clutchSituation && wonRound && alive.get(self.puuid)) detectors.clutchWins++;
+                    }
+                  }
+                  const hasRoundLab = sideStats.attack.total + sideStats.defense.total > 0;
+
                   const strengths: string[] = [];
                   const leaks: string[] = [];
                   if (kd >= 1.15) strengths.push(`Duel conversion is a weapon: ${kd.toFixed(2)} K/D across ${matches.length} matches.`);
@@ -1054,6 +1172,172 @@ export function AiAnalysisView({
                           </div>
                         </div>
                       </div>
+
+                      {/* Round Lab: side/economy/detectors/swings + benchmark radar */}
+                      {hasRoundLab && (
+                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                          <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4">
+                            <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-3">
+                              Side Split & Economy
+                            </div>
+                            <div className="space-y-2.5">
+                              {[
+                                { label: "Attack", ...sideStats.attack },
+                                { label: "Defense", ...sideStats.defense },
+                                { label: "Pistol rounds", ...sideStats.pistol },
+                                ...Object.entries(econBuckets).map(([label, v]) => ({ label, ...v })),
+                              ]
+                                .filter((row) => row.total > 0)
+                                .map((row) => {
+                                  const wr = Math.round((row.won / row.total) * 100);
+                                  return (
+                                    <div key={row.label} className="flex items-center gap-3">
+                                      <span className="w-24 text-[11px] font-bold text-white">{row.label}</span>
+                                      <div className="h-1.5 flex-1 rounded-full bg-white/[0.07] overflow-hidden">
+                                        <div
+                                          className={`h-full rounded-full ${wr >= 50 ? "bg-emerald-400" : "bg-[#ff4655]"}`}
+                                          style={{ width: `${wr}%` }}
+                                        />
+                                      </div>
+                                      <span className="text-[11px] font-mono text-gray-400 w-24 text-right">
+                                        {wr}% • {row.won}/{row.total}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-4">
+                              <span className="text-[10px] font-bold text-gray-500 mr-1">FORM</span>
+                              {matches.slice(0, 10).map((m) => (
+                                <span
+                                  key={m.matchId}
+                                  title={`${maps[m.mapId] ?? ""} ${m.teamScore}-${m.enemyScore}`}
+                                  className={`w-5 h-5 rounded-md text-[9px] font-black flex items-center justify-center ${
+                                    m.teamScore === m.enemyScore
+                                      ? "bg-white/10 text-gray-300"
+                                      : m.won
+                                        ? "bg-emerald-500/20 text-emerald-300"
+                                        : "bg-[#ff4655]/20 text-[#ff9aa4]"
+                                  }`}
+                                >
+                                  {m.teamScore === m.enemyScore ? "D" : m.won ? "W" : "L"}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4">
+                            <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-3">
+                              Habit Detectors
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                              {[
+                                { label: "Threw advantage", val: detectors.threwAdvantage, bad: true, hint: "died up 2+" },
+                                { label: "Died to eco", val: detectors.diedToEco, bad: true, hint: "full buy vs eco" },
+                                { label: "Chased after kill", val: detectors.chasedAfterKill, bad: true, hint: "died <5s after frag" },
+                                { label: "Untraded deaths", val: detectors.untradedDeaths, bad: true, hint: detectors.deaths ? `${Math.round((detectors.untradedDeaths / detectors.deaths) * 100)}% of deaths` : "" },
+                                { label: "Trade kills", val: detectors.tradeKills, bad: false, hint: "avenged a teammate" },
+                                { label: "3K+ rounds", val: detectors.multiKillRounds, bad: false, hint: "multi-kill rounds" },
+                                { label: "Clutch wins", val: detectors.clutchWins, bad: false, hint: "last alive vs 2+" },
+                                { label: "Exit frags", val: detectors.exitFrags, bad: true, hint: "low-impact kills" },
+                              ].map((t) => (
+                                <div key={t.label} className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.05]">
+                                  <div className={`text-base font-black font-mono ${t.val === 0 ? "text-gray-500" : t.bad ? "text-[#ff9aa4]" : "text-emerald-300"}`}>
+                                    {t.val}
+                                  </div>
+                                  <div className="text-[9px] font-bold text-gray-400 uppercase">{t.label}</div>
+                                  <div className="text-[9px] text-gray-600">{t.hint}</div>
+                                </div>
+                              ))}
+                            </div>
+                            {(swingState.kill || swingState.death) && (
+                              <div className="mt-3 space-y-1.5 text-[11px] leading-relaxed">
+                                {swingState.kill && (
+                                  <p className="text-gray-300">
+                                    <span className="text-emerald-300 font-bold">Biggest swing kill:</span>{" "}
+                                    {swingState.kill.map} round {swingState.kill.round} — swung round win chance by{" "}
+                                    {Math.round(swingState.kill.swing * 100)}%.
+                                  </p>
+                                )}
+                                {swingState.death && (
+                                  <p className="text-gray-300">
+                                    <span className="text-[#ff9aa4] font-bold">Costliest death:</span>{" "}
+                                    {swingState.death.map} round {swingState.death.round} — win chance dropped{" "}
+                                    {Math.round(swingState.death.swing * 100)}% and the round was lost.
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4">
+                            <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-1">
+                              Benchmark Radar
+                            </div>
+                            <p className="text-[10px] text-gray-600 mb-2">You vs solid-rank benchmark</p>
+                            {(() => {
+                              const axes = [
+                                { label: "ACS", you: perf ? perf.acs / 260 : 0, bench: 200 / 260 },
+                                { label: "ADR", you: perf ? perf.adr / 160 : 0, bench: 130 / 160 },
+                                { label: "HS%", you: perf ? perf.hs / 38 : 0, bench: 25 / 38 },
+                                { label: "KAST", you: perf ? perf.kast / 100 : 0, bench: 0.72 },
+                                { label: "K/D", you: kd / 1.7, bench: 1.05 / 1.7 },
+                                { label: "Util", you: avgAssists / 8, bench: 4.5 / 8 },
+                              ];
+                              const cx = 110, cy = 96, R = 72;
+                              const pt = (i: number, v: number) => {
+                                const a = (Math.PI * 2 * i) / axes.length - Math.PI / 2;
+                                const r = R * Math.max(0.04, Math.min(1, v));
+                                return `${cx + r * Math.cos(a)},${cy + r * Math.sin(a)}`;
+                              };
+                              return (
+                                <svg viewBox="0 0 220 192" className="w-full max-w-[260px] mx-auto">
+                                  {[0.33, 0.66, 1].map((ring) => (
+                                    <polygon
+                                      key={ring}
+                                      points={axes.map((_, i) => pt(i, ring)).join(" ")}
+                                      fill="none"
+                                      stroke="rgba(255,255,255,0.08)"
+                                    />
+                                  ))}
+                                  <polygon
+                                    points={axes.map((a, i) => pt(i, a.bench)).join(" ")}
+                                    fill="rgba(56,189,248,0.12)"
+                                    stroke="#38bdf8"
+                                    strokeWidth="1.5"
+                                  />
+                                  <polygon
+                                    points={axes.map((a, i) => pt(i, a.you)).join(" ")}
+                                    fill="rgba(255,70,85,0.25)"
+                                    stroke="#ff4655"
+                                    strokeWidth="2"
+                                  />
+                                  {axes.map((a, i) => {
+                                    const ang = (Math.PI * 2 * i) / axes.length - Math.PI / 2;
+                                    return (
+                                      <text
+                                        key={a.label}
+                                        x={cx + (R + 16) * Math.cos(ang)}
+                                        y={cy + (R + 16) * Math.sin(ang) + 3}
+                                        textAnchor="middle"
+                                        fontSize="9"
+                                        fontWeight="700"
+                                        fill="#9ca0af"
+                                      >
+                                        {a.label}
+                                      </text>
+                                    );
+                                  })}
+                                </svg>
+                              );
+                            })()}
+                            <div className="flex justify-center gap-4 text-[10px] font-bold">
+                              <span className="text-[#ff7885]">■ You</span>
+                              <span className="text-sky-400">■ Benchmark</span>
+                            </div>
+                          </div>
+                        </div>
+                      )}
 
                       {/* Bottom Row: Shareable Card Preview + Actionable Tips */}
                       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

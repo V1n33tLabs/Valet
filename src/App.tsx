@@ -7,6 +7,7 @@ import { AccountsView } from "./views/AccountsView";
 import { LiveMatchView } from "./views/LiveMatchView";
 import { MatchHistoryView } from "./views/MatchHistoryView";
 import { MmrCheckerView } from "./views/MmrCheckerView";
+import { TacticalBoardView, WarmupView } from "./views/CoachExtrasViews";
 import { LoadoutView } from "./views/LoadoutView";
 import { ShopView } from "./views/ShopView";
 import { StrategiesView } from "./views/StrategiesView";
@@ -398,6 +399,8 @@ export function App() {
     leaderboard: "LEADERBOARD",
     settings: "SETTINGS",
     accounts: "ACCOUNTS",
+    "tactical-board": "TACTICAL BOARD",
+    warmup: "WARMUP ROUTINE",
   };
 
   const activePageTitle =
@@ -555,6 +558,10 @@ export function App() {
               )}
 
               {view === "memo" && <MemoView />}
+
+              {view === "tactical-board" && <TacticalBoardView />}
+
+              {view === "warmup" && <WarmupView />}
 
               {view === "activity" && (
                 <ActivityView accounts={accounts} activeAccount={activeAccount} />

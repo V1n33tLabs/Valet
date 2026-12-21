@@ -18,6 +18,8 @@ import {
   Shield,
   Check,
   ChevronUp,
+  Map as MapIcon,
+  Flame,
 } from "lucide-react";
 import type { Account } from "../types/account";
 import { getRankColor, getRankIconUrl, getRankLabel, getUniqueAccountCard } from "../utils/rankHelpers";
@@ -38,7 +40,9 @@ export type AppView =
   | "discord"
   | "leaderboard"
   | "settings"
-  | "accounts";
+  | "accounts"
+  | "tactical-board"
+  | "warmup";
 
 interface SidebarProps {
   view: AppView;
@@ -78,6 +82,8 @@ export function Sidebar({
         { id: "friends", label: "Friends", icon: Users },
         { id: "live", label: "Live Match", icon: Radio },
         { id: "ai-analysis", label: "AI Overview", icon: Sparkles },
+        { id: "tactical-board", label: "Tactical Board", icon: MapIcon },
+        { id: "warmup", label: "Warmup", icon: Flame },
       ],
     },
     {
