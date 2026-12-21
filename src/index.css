@@ -164,3 +164,79 @@ html[data-perf="1"] * {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 70, 85, 0.55);
 }
+
+/* ---- UI life: ambient glow, gradient text, card lift, micro-motion ---- */
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(600px 300px at 15% -5%, rgba(255, 70, 85, 0.10), transparent 60%),
+    radial-gradient(700px 350px at 95% 110%, rgba(0, 240, 214, 0.05), transparent 60%),
+    radial-gradient(500px 260px at 80% -10%, rgba(226, 183, 85, 0.05), transparent 60%);
+  animation: ambientDrift 18s ease-in-out infinite alternate;
+}
+
+@keyframes ambientDrift {
+  from { opacity: 0.75; transform: translateY(0); }
+  to { opacity: 1; transform: translateY(10px); }
+}
+
+::selection {
+  background: rgba(255, 70, 85, 0.45);
+  color: #fff;
+}
+
+.text-gradient-riot {
+  background: linear-gradient(92deg, #fff 20%, #ffb3ba 55%, #ff4655 95%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.card-lift {
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms ease, box-shadow 180ms ease;
+}
+.card-lift:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 70, 85, 0.35) !important;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 70, 85, 0.08),
+    0 6px 24px rgba(255, 70, 85, 0.10);
+}
+
+.btn-press {
+  transition: transform 120ms ease, filter 120ms ease;
+}
+.btn-press:hover { filter: brightness(1.12); }
+.btn-press:active { transform: scale(0.97); }
+
+@keyframes pulseDot {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.55); }
+  50% { box-shadow: 0 0 0 5px rgba(52, 211, 153, 0); }
+}
+.pulse-dot { animation: pulseDot 1.8s ease-in-out infinite; }
+
+@keyframes shimmer {
+  from { background-position: -200% 0; }
+  to { background-position: 200% 0; }
+}
+.shimmer-line {
+  background: linear-gradient(90deg, transparent, rgba(255, 70, 85, 0.65), transparent);
+  background-size: 200% 100%;
+  animation: shimmer 2.6s linear infinite;
+}
+
+@keyframes floaty {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+.floaty { animation: floaty 3.2s ease-in-out infinite; }
+
+button:focus-visible, select:focus-visible, input:focus-visible {
+  outline: 2px solid rgba(255, 70, 85, 0.65);
+  outline-offset: 1px;
+}

@@ -72,7 +72,7 @@ export function Sidebar({
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const sections: NavSection[] = [
     {
-      title: "Play",
+      title: "🎮 Play",
       items: [
         { id: "dashboard", label: "Dashboard", icon: LayoutGrid },
         { id: "friends", label: "Friends", icon: Users },
@@ -81,7 +81,7 @@ export function Sidebar({
       ],
     },
     {
-      title: "Track",
+      title: "📈 Track",
       items: [
         { id: "progression", label: "Progression", icon: TrendingUp },
         { id: "loadout", label: "Loadout", icon: Briefcase },
@@ -91,7 +91,7 @@ export function Sidebar({
       ],
     },
     {
-      title: "Discover",
+      title: "🔭 Discover",
       items: [
         { id: "shop", label: "Shop", icon: ShoppingBag },
         { id: "discord", label: "Discord", icon: MessageSquare },
@@ -99,7 +99,7 @@ export function Sidebar({
       ],
     },
     {
-      title: "App",
+      title: "⚙️ App",
       items: [
         { id: "settings", label: "Settings", icon: Settings },
         {
@@ -130,10 +130,13 @@ export function Sidebar({
         <img
           src="/valet-icon.png"
           alt="Valet"
-          className="w-7 h-7 rounded-lg object-contain"
+          className="w-8 h-8 rounded-lg object-contain floaty drop-shadow-[0_0_10px_rgba(255,70,85,0.45)]"
         />
-        <span className="text-base font-black tracking-wider text-white uppercase">
+        <span className="text-base font-black tracking-wider uppercase text-gradient-riot">
           VALET
+        </span>
+        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[#ff4655]/15 text-[#ff8a94] border border-[#ff4655]/30 uppercase tracking-wider">
+          for Riot
         </span>
       </div>
 
@@ -152,12 +155,15 @@ export function Sidebar({
                   <button
                     key={item.id}
                     onClick={() => onViewChange(item.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] font-semibold transition-all duration-150 ${
+                    className={`relative w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] font-semibold transition-all duration-200 ${
                       isActive
-                        ? "bg-[#1a1116] text-white border border-[#ff4655]/35 shadow-[0_0_16px_rgba(255,70,85,0.12)]"
-                        : "text-gray-400 hover:text-gray-100 hover:bg-white/[0.04] border border-transparent"
+                        ? "bg-gradient-to-r from-[#ff4655]/20 via-[#1a1116] to-transparent text-white border border-[#ff4655]/40 shadow-[0_0_20px_rgba(255,70,85,0.18)]"
+                        : "text-gray-400 hover:text-gray-100 hover:bg-white/[0.05] hover:translate-x-0.5 border border-transparent"
                     }`}
                   >
+                    {isActive && (
+                      <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-full bg-[#ff4655] shadow-[0_0_8px_rgba(255,70,85,0.8)]" />
+                    )}
                     <div className="flex items-center gap-3 min-w-0">
                       <Icon
                         className={`w-4 h-4 flex-shrink-0 ${
