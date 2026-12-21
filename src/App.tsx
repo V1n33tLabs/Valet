@@ -531,7 +531,7 @@ export function App() {
               )}
 
               {view === "ai-analysis" && (
-                <AiAnalysisView accounts={accounts} activeAccount={activeAccount} />
+                <AiAnalysisView accounts={accounts} activeAccount={activeAccount} onCheckMmr={() => setView("mmr")} />
               )}
 
               {view === "progression" && (

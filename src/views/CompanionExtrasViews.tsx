@@ -84,7 +84,11 @@ export function FriendsView({ accounts }: AccountAwareProps) {
   );
 }
 
-export function AiAnalysisView({ accounts, activeAccount }: AccountAwareProps) {
+export function AiAnalysisView({
+  accounts,
+  activeAccount,
+  onCheckMmr,
+}: AccountAwareProps & { onCheckMmr?: () => void }) {
   const [selectedId, setSelectedId] = useState(activeAccount?.id || accounts[0]?.id || "");
   const [matches, setMatches] = useState<MatchHistoryEntry[]>([]);
   const [agents, setAgents] = useState<Record<string, ResolvedAgent>>({});
@@ -242,19 +246,30 @@ export function AiAnalysisView({ accounts, activeAccount }: AccountAwareProps) {
             STATISTICS &amp; <span className="text-[#ff4655]">AI OVERVIEW</span>
           </h1>
         </div>
-        {accounts.length > 0 && (
-          <select
-            value={selected?.id ?? ""}
-            onChange={(e) => setSelectedId(e.target.value)}
-            className="bg-[#0d0e14] border border-white/10 rounded-lg px-3 py-2 text-xs font-semibold text-gray-200"
-          >
-            {accounts.map((acc) => (
-              <option key={acc.id} value={acc.id}>
-                {acc.riotId || acc.displayName}
-              </option>
-            ))}
-          </select>
-        )}
+        <div className="flex items-center gap-2">
+          {onCheckMmr && (
+            <button
+              onClick={onCheckMmr}
+              className="px-3 py-2 rounded-lg bg-[#ff4655]/10 hover:bg-[#ff4655]/20 border border-[#ff4655]/30 text-xs font-bold text-[#ff4655] transition-colors"
+              title="Open MMR Checker"
+            >
+              Check MMR
+            </button>
+          )}
+          {accounts.length > 0 && (
+            <select
+              value={selected?.id ?? ""}
+              onChange={(e) => setSelectedId(e.target.value)}
+              className="bg-[#0d0e14] border border-white/10 rounded-lg px-3 py-2 text-xs font-semibold text-gray-200"
+            >
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.riotId || acc.displayName}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </div>
 
       {loading ? (
