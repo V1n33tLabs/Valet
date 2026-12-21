@@ -43,6 +43,7 @@ pub struct FetchedAccountData {
     pub player_card_url: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct RiotTokens {
     access_token: String,
     id_token: Option<String>,
@@ -106,6 +107,32 @@ static PREGAME_ENEMY_CACHE: std::sync::OnceLock<
     tokio::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
 > = std::sync::OnceLock::new();
 
+
+/// Cached auth tokens. Fetching tokens costs 3 sequential HTTP round trips
+/// (refresh exchange -> entitlements -> userinfo) and every command used to
+/// pay it. Access tokens live about an hour; cache for 30 minutes.
+static TOKEN_CACHE: std::sync::OnceLock<
+    tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, RiotTokens)>>,
+> = std::sync::OnceLock::new();
+
+async fn cached_tokens(key: &str) -> Option<RiotTokens> {
+    let cache = TOKEN_CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+    let guard = cache.lock().await;
+    guard.get(key).and_then(|(ts, tokens)| {
+        if ts.elapsed().as_secs() < 30 * 60 {
+            Some(tokens.clone())
+        } else {
+            None
+        }
+    })
+}
+
+async fn store_tokens(key: String, tokens: &RiotTokens) {
+    let cache = TOKEN_CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = cache.lock().await;
+    guard.insert(key, (std::time::Instant::now(), tokens.clone()));
+}
+
 pub async fn get_tokens_from_lockfile() -> Result<RiotTokens, String> {
     let lockfile_path = get_lockfile_path()?;
     if !lockfile_path.exists() {
@@ -120,6 +147,17 @@ pub async fn get_tokens_from_lockfile() -> Result<RiotTokens, String> {
     }
     let port = parts[2];
     let password = parts[3];
+    let cache_key = {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        port.hash(&mut hasher);
+        password.hash(&mut hasher);
+        format!("lockfile:{:x}", hasher.finish())
+    };
+    if let Some(tokens) = cached_tokens(&cache_key).await {
+        return Ok(tokens);
+    }
     let auth_header = format!("Basic {}", BASE64.encode(format!("riot:{}", password)));
 
     let client = reqwest::Client::builder()
@@ -159,13 +197,15 @@ pub async fn get_tokens_from_lockfile() -> Result<RiotTokens, String> {
     let riot_id = fetch_riot_id_from_userinfo(&access_token).await
         .unwrap_or_else(|_| "Unknown#0000".to_string());
 
-    Ok(RiotTokens {
+    let tokens = RiotTokens {
         access_token,
         id_token,
         entitlements_token,
         puuid,
         riot_id,
-    })
+    };
+    store_tokens(cache_key, &tokens).await;
+    Ok(tokens)
 }
 
 /// Try to get the id_token from the local Riot Client session endpoint
@@ -204,6 +244,16 @@ fn read_locked_file(path: &std::path::PathBuf) -> Result<String, String> {
 /// Get tokens from a saved profile's YAML file using refresh_token exchange.
 /// Used when Riot Client is NOT running but we have a saved refresh_token.
 pub async fn get_tokens_from_profile(profile_id: &str) -> Result<RiotTokens, String> {
+    let cache_key = format!("profile:{}", profile_id);
+    if let Some(tokens) = cached_tokens(&cache_key).await {
+        return Ok(tokens);
+    }
+    let tokens = get_tokens_from_profile_uncached(profile_id).await?;
+    store_tokens(cache_key, &tokens).await;
+    Ok(tokens)
+}
+
+async fn get_tokens_from_profile_uncached(profile_id: &str) -> Result<RiotTokens, String> {
     let yaml = load_profile_session(profile_id)?;
 
     // Try modern 2026+ refresh_token from psl.authorization.riot-client.refresh_token
@@ -4304,6 +4354,18 @@ pub async fn fetch_match_details(
     match_id: &str,
     fallback_region: Option<&str>,
 ) -> Result<MatchDetailsData, String> {
+    static MATCH_DETAILS_CACHE: std::sync::OnceLock<
+        tokio::sync::Mutex<std::collections::HashMap<String, MatchDetailsData>>,
+    > = std::sync::OnceLock::new();
+    let details_cache = MATCH_DETAILS_CACHE
+        .get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+    {
+        let guard = details_cache.lock().await;
+        if let Some(cached) = guard.get(match_id) {
+            return Ok(cached.clone());
+        }
+    }
+
     let (client, _tokens, headers, _glz_base, pd_base) =
         build_glz_context(profile_id, fallback_region).await?;
 
@@ -4526,12 +4588,20 @@ pub async fn fetch_match_details(
 
     players.sort_by(|a, b| b.score.cmp(&a.score));
 
-    Ok(MatchDetailsData {
+    let data = MatchDetailsData {
         match_id: match_id.to_string(),
         game_length_millis,
         players,
         rounds,
-    })
+    };
+    {
+        let mut guard = details_cache.lock().await;
+        if guard.len() > 200 {
+            guard.clear();
+        }
+        guard.insert(match_id.to_string(), data.clone());
+    }
+    Ok(data)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

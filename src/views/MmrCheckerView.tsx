@@ -87,6 +87,19 @@ function signed(n: number): string {
   return `${n > 0 ? "+" : ""}${Math.round(n)}`;
 }
 
+
+// Module-level cache so revisiting MMR Checker (or switching accounts back
+// and forth) is instant instead of refetching history + 10 match details.
+type MmrCacheEntry = {
+  matches: MatchHistoryEntry[];
+  details: Record<string, MatchDetailsData>;
+  agents: Record<string, ResolvedAgent>;
+  maps: Record<string, ResolvedMapAsset>;
+  fetchedAt: number;
+};
+const mmrCacheStore: Record<string, MmrCacheEntry> = {};
+const MMR_CACHE_TTL_MS = 10 * 60 * 1000;
+
 export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps) {
   const [selectedId, setSelectedId] = useState<string>(
     activeAccount?.id || accounts[0]?.id || ""
@@ -102,8 +115,18 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
     accounts.find((a) => a.id === selectedId) || activeAccount || accounts[0] || null;
 
   const load = useCallback(
-    async (acc: Account | null) => {
+    async (acc: Account | null, forceRefresh = false) => {
       if (!acc) return;
+      const cached = mmrCacheStore[acc.id];
+      if (!forceRefresh && cached && Date.now() - cached.fetchedAt < MMR_CACHE_TTL_MS) {
+        setMatches(cached.matches);
+        setDetails(cached.details);
+        setAgents(cached.agents);
+        setMaps(cached.maps);
+        setError(null);
+        setLoading(false);
+        return;
+      }
       if (!acc.profileId) {
         setError("No saved session for this account. Sign in again to check MMR.");
         setMatches([]);
@@ -138,13 +161,22 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
             )
           ),
         ]);
-        setAgents(Object.fromEntries(agentEntries));
-        setMaps(Object.fromEntries(mapEntries));
+        const nextAgents = Object.fromEntries(agentEntries);
+        const nextMaps = Object.fromEntries(mapEntries);
+        setAgents(nextAgents);
+        setMaps(nextMaps);
         const detailMap: Record<string, MatchDetailsData> = {};
         detailResults.forEach((r, i) => {
           if (r.status === "fulfilled") detailMap[ranked[i].matchId] = r.value;
         });
         setDetails(detailMap);
+        mmrCacheStore[acc.id] = {
+          matches: ranked,
+          details: detailMap,
+          agents: nextAgents,
+          maps: nextMaps,
+          fetchedAt: Date.now(),
+        };
       } catch (err) {
         setError(String(err));
         setMatches([]);
@@ -421,7 +453,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
                 mmrvalorant.com
               </button>
               <button
-                onClick={() => load(selectedAccount)}
+                onClick={() => load(selectedAccount, true)}
                 disabled={loading}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#ff4655] hover:bg-[#ff5e6c] text-xs font-bold text-white transition-colors disabled:opacity-60"
               >
