@@ -407,6 +407,45 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
     },
   }[verdict];
 
+  // Estimated MMR rank + confidence + transparent "why" factors, so the
+  // verdict reads as an explanation instead of a label.
+  const estElo = Math.max(0, elo + Math.max(-300, Math.min(300, Math.round(mmrScore * 6))));
+  const estTierIdx = Math.min(TIER_ORDER.length - 1, Math.floor(estElo / 300));
+  const estDivision = Math.floor((estElo % 300) / 100) + 1;
+  const estRankLabel =
+    tier === "Unranked"
+      ? "Unranked"
+      : getRankLabel(TIER_ORDER[estTierIdx], estDivision);
+  const confidence =
+    stats.rrDataCount >= 8 && stats.perf
+      ? "High"
+      : stats.rrDataCount >= 5
+        ? "Medium"
+        : "Low";
+  const verdictFactors: { label: string; good: boolean }[] = [
+    {
+      label: `RR edge ${signed(rrEdge)} per game`,
+      good: rrEdge >= 0,
+    },
+    {
+      label: `${Math.round(stats.winRate * 100)}% win rate (${stats.wins}W–${stats.losses}L)`,
+      good: stats.winRate >= 0.5,
+    },
+    {
+      label: `Net ${signed(stats.netRr)} RR over ${matches.length} matches`,
+      good: stats.netRr >= 0,
+    },
+    ...(stats.perf && stats.perf.lobbyAcs > 0
+      ? [
+          {
+            label: `ACS ${Math.round(stats.perf.acs)} vs lobby ${Math.round(stats.perf.lobbyAcs)}`,
+            good: stats.perf.acs >= stats.perf.lobbyAcs,
+          },
+        ]
+      : []),
+  ];
+  const gaugePct = Math.max(0, Math.min(100, ((mmrScore + 30) / 60) * 100));
+
   const matchesToRankUp =
     stats.netPerMatch > 0 ? Math.max(1, Math.ceil((100 - rr) / stats.netPerMatch)) : null;
 
@@ -586,6 +625,44 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
                   {signed(stats.avgGain)} RR per win • {signed(stats.avgLoss)} RR per loss •
                   RR data from {stats.rrDataCount} of {matches.length} matches
                 </p>
+                {verdict !== "unknown" && (
+                  <>
+                    <div className="relative mt-4 mb-1.5">
+                      <div className="h-2 rounded-full bg-gradient-to-r from-[#ff4655] via-sky-500/70 to-emerald-400" />
+                      <div
+                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-white border-2 border-black/60 shadow"
+                        style={{ left: `${gaugePct}%` }}
+                      />
+                    </div>
+                    <div className="flex justify-between text-[9px] font-bold uppercase tracking-wider text-gray-500">
+                      <span>Well below</span>
+                      <span>Matches rank</span>
+                      <span>Well above</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 mt-3">
+                      <span className="text-[11px] font-bold text-gray-200">
+                        Estimated MMR ≈ {estRankLabel}
+                      </span>
+                      <span className="text-[10px] font-semibold text-gray-500">
+                        Confidence: {confidence} • Score {signed(mmrScore)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 mt-2.5">
+                      {verdictFactors.map((f) => (
+                        <span
+                          key={f.label}
+                          className={`text-[10px] font-semibold px-2 py-1 rounded-full border ${
+                            f.good
+                              ? "text-emerald-300 border-emerald-500/30 bg-emerald-500/[0.07]"
+                              : "text-[#ff9aa4] border-[#ff4655]/30 bg-[#ff4655]/[0.07]"
+                          }`}
+                        >
+                          {f.label}
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3 mt-3">

@@ -13,7 +13,7 @@ import {
   ChevronDown,
   ChevronUp,
 } from "lucide-react";
-import type { Account, MatchHistoryEntry } from "../types/account";
+import type { Account, MatchDetailsData, MatchHistoryEntry } from "../types/account";
 import { PageHero } from "../components/PageHero";
 import { resolveAgent, resolveMapName, type ResolvedAgent } from "../utils/matchHelpers";
 import { getRankColor, getRankIconUrl, getRankLabel, getUniqueAccountCard } from "../utils/rankHelpers";
@@ -37,6 +37,7 @@ export function AiAnalysisView({
   const [loading, setLoading] = useState(false);
   const [analyzed, setAnalyzed] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [details, setDetails] = useState<Record<string, MatchDetailsData>>({});
 
   const selected = accounts.find((a) => a.id === selectedId) || activeAccount || accounts[0];
 
@@ -90,6 +91,23 @@ export function AiAnalysisView({
         ]);
         setAgents(Object.fromEntries(aEntries));
         setMaps(Object.fromEntries(mEntries));
+        // Per-match details power the deep analysis (ACS/ADR/HS/KAST/FK-FD).
+        if (selected?.profileId) {
+          const results = await Promise.allSettled(
+            data.slice(0, 14).map((m) =>
+              invoke<MatchDetailsData>("fetch_match_details", {
+                profileId: selected.profileId as string,
+                matchId: m.matchId,
+                fallbackRegion: selected.region ?? null,
+              })
+            )
+          );
+          const dm: Record<string, MatchDetailsData> = {};
+          results.forEach((r, i) => {
+            if (r.status === "fulfilled") dm[data[i].matchId] = r.value;
+          });
+          setDetails(dm);
+        }
       })
       .catch(() => setMatches([]))
       .finally(() => setLoading(false));
@@ -235,11 +253,17 @@ export function AiAnalysisView({
 
                 <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                   {[
-                    { label: "KDR", val: kd.toFixed(2) },
+                    { label: "K/D", val: kd.toFixed(2) },
                     { label: "WIN %", val: `${winPct}%` },
                     { label: "MATCHES", val: String(matches.length) },
-                    { label: "KILLS", val: String(kills) },
-                    { label: "ASSISTS", val: String(assists) },
+                    {
+                      label: "AVG KILLS",
+                      val: matches.length ? (kills / matches.length).toFixed(1) : "0",
+                    },
+                    {
+                      label: "KDA",
+                      val: deaths > 0 ? ((kills + assists) / deaths).toFixed(2) : "0",
+                    },
                   ].map((s) => (
                     <div
                       key={s.label}
@@ -316,6 +340,34 @@ export function AiAnalysisView({
               ) : (
                 <Sparkles className="w-10 h-10 text-gray-600 mt-3 relative z-10" />
               )}
+              {topAgentId && (() => {
+                const agMatches = matches.filter((m) => m.agentId === topAgentId);
+                const agWins = agMatches.filter((m) => m.won).length;
+                const agK = agMatches.reduce((sum, m) => sum + m.kills, 0);
+                const agD = agMatches.reduce((sum, m) => sum + m.deaths, 0);
+                return (
+                  <div className="relative z-10 grid grid-cols-3 gap-2 w-full mt-3">
+                    {[
+                      { label: "GAMES", val: String(agMatches.length) },
+                      {
+                        label: "WIN %",
+                        val: agMatches.length
+                          ? `${Math.round((agWins / agMatches.length) * 100)}%`
+                          : "0%",
+                      },
+                      { label: "K/D", val: agD > 0 ? (agK / agD).toFixed(2) : "0" },
+                    ].map((t) => (
+                      <div
+                        key={t.label}
+                        className="p-2 rounded-lg bg-[#090a0f] border border-white/[0.06] text-center"
+                      >
+                        <div className="text-xs font-black text-white font-mono">{t.val}</div>
+                        <div className="text-[8px] font-bold text-gray-500 mt-0.5">{t.label}</div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
@@ -335,8 +387,16 @@ export function AiAnalysisView({
                   <span className="absolute top-3 right-3 text-[9px] font-black uppercase px-2 py-0.5 rounded bg-emerald-500 text-black shadow">
                     BEST MAP
                   </span>
-                  <div className="absolute bottom-3 left-4 text-lg font-black text-white uppercase tracking-wide">
-                    {bestMap}
+                  <div className="absolute bottom-3 left-4">
+                    <div className="text-lg font-black text-white uppercase tracking-wide">
+                      {bestMap}
+                    </div>
+                    {bestMapEntry && (
+                      <div className="text-[11px] font-bold text-emerald-300">
+                        {bestMapEntry[1].wins}W–{bestMapEntry[1].total - bestMapEntry[1].wins}L •{" "}
+                        {Math.round((bestMapEntry[1].wins / bestMapEntry[1].total) * 100)}% win rate
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -353,8 +413,16 @@ export function AiAnalysisView({
                   <span className="absolute top-3 right-3 text-[9px] font-black uppercase px-2 py-0.5 rounded bg-[#ff4655] text-white shadow">
                     WORST MAP
                   </span>
-                  <div className="absolute bottom-3 left-4 text-lg font-black text-white uppercase tracking-wide">
-                    {worstMap}
+                  <div className="absolute bottom-3 left-4">
+                    <div className="text-lg font-black text-white uppercase tracking-wide">
+                      {worstMap}
+                    </div>
+                    {worstMapEntry && (
+                      <div className="text-[11px] font-bold text-[#ff9aa4]">
+                        {worstMapEntry[1].wins}W–{worstMapEntry[1].total - worstMapEntry[1].wins}L •{" "}
+                        {Math.round((worstMapEntry[1].wins / worstMapEntry[1].total) * 100)}% win rate
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -372,36 +440,69 @@ export function AiAnalysisView({
                 const mName = maps[m.mapId] || m.mapId;
                 const mKd =
                   m.deaths > 0 ? (m.kills / m.deaths).toFixed(2) : m.kills.toFixed(2);
+                const draw = m.teamScore > 0 && m.teamScore === m.enemyScore;
                 return (
                   <div
                     key={m.matchId}
-                    className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl border ${
-                      m.won
-                        ? "bg-emerald-500/[0.04] border-emerald-500/20"
-                        : "bg-[#ff4655]/[0.04] border-[#ff4655]/20"
+                    className={`grid grid-cols-[1fr_auto_auto_auto] items-center gap-4 px-3.5 py-2.5 rounded-xl border ${
+                      draw
+                        ? "bg-white/[0.03] border-white/10"
+                        : m.won
+                          ? "bg-emerald-500/[0.04] border-emerald-500/20"
+                          : "bg-[#ff4655]/[0.04] border-[#ff4655]/20"
                     }`}
                   >
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
                       {ag?.iconUrl && (
                         <img
                           src={ag.iconUrl}
                           alt={ag.name}
-                          className="w-8 h-8 rounded-lg object-cover"
+                          className="w-9 h-9 rounded-lg object-cover shrink-0"
                         />
                       )}
-                      <div>
-                        <div className="text-xs font-bold text-white">{mName}</div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate">
+                          {mName}
+                          <span className="text-gray-500 font-semibold">
+                            {" "}
+                            • {ag?.name ?? "Agent"} • {m.queue}
+                          </span>
+                        </div>
                         <div
                           className={`text-[11px] font-mono font-bold ${
-                            m.won ? "text-emerald-400" : "text-[#ff4655]"
+                            draw
+                              ? "text-gray-400"
+                              : m.won
+                                ? "text-emerald-400"
+                                : "text-[#ff4655]"
                           }`}
                         >
-                          {m.teamScore} : {m.enemyScore}
+                          {draw ? "DRAW" : m.won ? "WIN" : "LOSS"} {m.teamScore} : {m.enemyScore}
+                          {m.startTimeMs > 0 &&
+                            ` • ${new Date(m.startTimeMs).toLocaleDateString(undefined, {
+                              month: "short",
+                              day: "numeric",
+                            })}`}
                         </div>
                       </div>
                     </div>
-                    <div className="text-xs font-mono font-bold text-gray-200">{mKd} K/D</div>
-                    <div className="text-xs font-mono text-gray-300">
+                    <div
+                      className={`text-xs font-mono font-black w-16 text-right ${
+                        m.rrChange > 0
+                          ? "text-emerald-400"
+                          : m.rrChange < 0
+                            ? "text-[#ff7885]"
+                            : "text-gray-600"
+                      }`}
+                    >
+                      {m.isRanked && m.rrChange !== 0
+                        ? `${m.rrChange > 0 ? "+" : ""}${m.rrChange} RR`
+                        : "—"}
+                    </div>
+                    <div className="text-xs font-mono font-bold text-gray-200 w-20 text-right">
+                      {mKd} K/D
+                    </div>
+                    <div className="text-xs font-mono text-gray-300 w-24 text-right">
                       {m.kills} / {m.deaths} / {m.assists}
                     </div>
                   </div>
@@ -442,9 +543,90 @@ export function AiAnalysisView({
             ) : (
               <div className="space-y-4 text-left pt-2">
                 {(() => {
-                  const score = winPct * 0.5 + Math.min(kd, 2) * 25;
+                  // Deep per-match performance from match details (ACS/ADR/HS/
+                  // KAST/first bloods/lobby placement), self identified by
+                  // PUUID, Riot ID, or agent+K/D fallback for alt accounts.
+                  const perfRows: {
+                    acs: number; lobbyAcs: number; adr: number; hs: number;
+                    kast: number; fk: number; fd: number; place: number;
+                  }[] = [];
+                  for (const m of matches) {
+                    const d = details[m.matchId];
+                    if (!d?.players?.length) continue;
+                    const self =
+                      d.players.find((pl) => selected?.puuid && pl.puuid === selected.puuid) ??
+                      d.players.find(
+                        (pl) => pl.riotId?.toLowerCase() === riotId.toLowerCase()
+                      ) ??
+                      d.players.find(
+                        (pl) =>
+                          m.agentId &&
+                          pl.agentId === m.agentId &&
+                          pl.kills === m.kills &&
+                          pl.deaths === m.deaths &&
+                          (m.kills > 0 || m.deaths > 0)
+                      );
+                    if (!self) continue;
+                    perfRows.push({
+                      acs: self.acs,
+                      lobbyAcs:
+                        d.players.reduce((sum, pl) => sum + (pl.acs || 0), 0) /
+                        d.players.length,
+                      adr: self.adr,
+                      hs: self.hsPct,
+                      kast: self.kastPct,
+                      fk: self.fk,
+                      fd: self.fd,
+                      place:
+                        [...d.players]
+                          .sort((a, b) => b.score - a.score)
+                          .findIndex((pl) => pl === self) + 1,
+                    });
+                  }
+                  const mean = (xs: number[]) =>
+                    xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
+                  const perf = perfRows.length
+                    ? {
+                        games: perfRows.length,
+                        acs: mean(perfRows.map((r) => r.acs)),
+                        lobbyAcs: mean(perfRows.map((r) => r.lobbyAcs)),
+                        adr: mean(perfRows.map((r) => r.adr)),
+                        hs: mean(perfRows.map((r) => r.hs)),
+                        kast: mean(perfRows.map((r) => r.kast)),
+                        fk: perfRows.reduce((sum, r) => sum + r.fk, 0),
+                        fd: perfRows.reduce((sum, r) => sum + r.fd, 0),
+                        avgPlace: mean(perfRows.map((r) => r.place)),
+                        top3: perfRows.filter((r) => r.place <= 3).length,
+                      }
+                    : null;
+                  const killSpread =
+                    matches.length > 1
+                      ? Math.sqrt(
+                          mean(matches.map((m) => (m.kills - kills / matches.length) ** 2))
+                        )
+                      : 0;
+                  const consistencyScore = Math.max(
+                    15,
+                    Math.min(100, Math.round(100 - killSpread * 7))
+                  );
+
+                  // Honest grade: winning matters most, then fragging, then
+                  // lobby-relative performance. 33% WR can no longer be a B.
+                  const perfBonus = perf && perf.lobbyAcs > 0
+                    ? Math.max(-8, Math.min(10, (perf.acs / perf.lobbyAcs - 1) * 18))
+                    : 0;
+                  const score =
+                    winPct * 0.45 + (Math.min(kd, 1.6) / 1.6) * 35 + perfBonus + 8;
                   const grade =
-                    score >= 72 ? "S" : score >= 58 ? "A" : score >= 45 ? "B" : "C";
+                    score >= 78
+                      ? "S"
+                      : score >= 66
+                        ? "A"
+                        : score >= 54
+                          ? "B"
+                          : score >= 42
+                            ? "C"
+                            : "D";
                   const gradeColor =
                     grade === "S"
                       ? "text-amber-300"
@@ -452,6 +634,8 @@ export function AiAnalysisView({
                       ? "text-emerald-400"
                       : grade === "B"
                       ? "text-sky-400"
+                      : grade === "C"
+                      ? "text-amber-300"
                       : "text-[#ff4655]";
 
                   const agentBreakdown = Object.entries(agentCounts)
@@ -468,7 +652,8 @@ export function AiAnalysisView({
                         kd: agD > 0 ? (agK / agD).toFixed(2) : agK.toFixed(2),
                       };
                     })
-                    .slice(0, 4);
+                    .sort((a, b) => b.count - a.count || b.wr - a.wr)
+                    .slice(0, 5);
 
                   const avgKills = kills / Math.max(1, matches.length);
                   const avgDeaths = deaths / Math.max(1, matches.length);
@@ -494,8 +679,16 @@ export function AiAnalysisView({
 
                   const bestMatch = [...matches].sort((a, b) => b.kills - a.kills)[0];
                   const worstMatch = [...matches].sort((a, b) => a.kills - b.kills)[0];
-                  const bestMapName = bestMap || (bestMatch ? maps[bestMatch.mapId] || bestMatch.mapId : "N/A");
-                  const worstMapName = worstMap || (worstMatch ? maps[worstMatch.mapId] || worstMatch.mapId : "N/A");
+                  const bestMapName = bestMap || "your best map";
+                  const worstMapName = worstMap || "your weakest map";
+                  const peakMapName = bestMatch
+                    ? maps[bestMatch.mapId] || bestMapName
+                    : bestMapName;
+                  const troughMapName = worstMatch
+                    ? maps[worstMatch.mapId] || worstMapName
+                    : worstMapName;
+                  const plural = (n: number, word: string, pluralWord?: string) =>
+                    `${n} ${n === 1 ? word : (pluralWord ?? `${word}s`)}`;
 
                   // Vary headline quote based on the account's actual performance profile
                   const headlineQuote =
@@ -549,7 +742,7 @@ export function AiAnalysisView({
                     title: `STAY ALIVE ON ${worstMapName.toUpperCase()}`,
                     body: `Plan your first contact behind utility on ${worstMapName} and trade with a teammate. ${
                       highDeathGames.length > 0
-                        ? `With ${highDeathGames.length} high-death games (18+ deaths), repositioning after first contact will cut free deaths.`
+                        ? `With ${plural(highDeathGames.length, "high-death game")} (18+ deaths), repositioning after first contact will cut free deaths.`
                         : `Your ${avgDeaths.toFixed(1)} deaths/game is solid — avoid dry-peeking Operator angles.`
                     }`,
                   };
@@ -559,7 +752,7 @@ export function AiAnalysisView({
                       ? {
                           num: "TIP #3",
                           title: "CLOSE OUT TIGHT GAMES",
-                          body: `${closeLosses.length} of your losses were within 3 rounds (e.g. ${
+                          body: `${plural(closeLosses.length, "loss", "losses")} came within 3 rounds (e.g. ${
                             maps[closeLosses[0].mapId] || closeLosses[0].mapId
                           } ${closeLosses[0].teamScore}-${closeLosses[0].enemyScore}). Tightening anti-eco spacing and post-plant crossfires flips those to wins.`,
                         }
@@ -568,6 +761,42 @@ export function AiAnalysisView({
                           title: "LET UTILITY START FIGHTS",
                           body: `Use ${topAgent?.name || "your agent"}'s utility to clear angles and protect flanks before swinging. Playing numbers advantage after first blood will push your ${winPct.toFixed(0)}% WR higher.`,
                         };
+
+                  const strengths: string[] = [];
+                  const leaks: string[] = [];
+                  if (kd >= 1.15) strengths.push(`Duel conversion is a weapon: ${kd.toFixed(2)} K/D across ${matches.length} matches.`);
+                  if (kd < 0.95) leaks.push(`Duel conversion is costing rounds: ${kd.toFixed(2)} K/D means most first contacts go the other way.`);
+                  if (perf && perf.lobbyAcs > 0 && perf.acs >= perf.lobbyAcs * 1.1)
+                    strengths.push(`Lobby impact is real: ${Math.round(perf.acs)} ACS vs ${Math.round(perf.lobbyAcs)} lobby average, top-3 in ${perf.top3}/${perf.games}.`);
+                  if (perf && perf.lobbyAcs > 0 && perf.acs < perf.lobbyAcs * 0.9)
+                    leaks.push(`Lobby impact is below par: ${Math.round(perf.acs)} ACS vs ${Math.round(perf.lobbyAcs)} lobby average (avg place #${perf.avgPlace.toFixed(1)}).`);
+                  if (perf && perf.fk > perf.fd)
+                    strengths.push(`Opening duels lean your way: ${perf.fk} first bloods vs ${perf.fd} first deaths.`);
+                  if (perf && perf.fd > perf.fk)
+                    leaks.push(`Opening duels leak rounds: ${perf.fd} first deaths vs ${perf.fk} first bloods — you're giving 4v5s away early.`);
+                  if (perf && perf.kast >= 70)
+                    strengths.push(`Round involvement is strong: ${Math.round(perf.kast)}% KAST means you're rarely a spectator.`);
+                  if (perf && perf.kast < 65)
+                    leaks.push(`Round involvement is thin: ${Math.round(perf.kast)}% KAST — too many rounds end without your impact.`);
+                  if (perf && perf.hs >= 25)
+                    strengths.push(`Headshot discipline: ${perf.hs.toFixed(1)}% HS with ${Math.round(perf.adr)} ADR.`);
+                  if (perf && perf.hs < 18)
+                    leaks.push(`Aim placement: ${perf.hs.toFixed(1)}% HS is low — crosshair height drills will pay off fast.`);
+                  if (winPct >= 55) strengths.push(`Results back it up: ${winPct}% win rate over this stretch.`);
+                  if (winPct < 45) leaks.push(`Results aren't converting: ${winPct}% win rate despite the stat line — mid/late-round decisions are the gap.`);
+                  if (highDeathGames.length >= 2)
+                    leaks.push(`${plural(highDeathGames.length, "high-death game")} (18+ deaths) — survival in lost rounds is bleeding economy and ult charge.`);
+                  if (closeLosses.length >= 2)
+                    leaks.push(`${plural(closeLosses.length, "close loss", "close losses")} within 3 rounds — anti-eco and post-plant rounds are the cheapest wins available.`);
+                  if (consistencyScore < 55)
+                    leaks.push(`Consistency is swingy (${consistencyScore}/100): ${bestMatch?.kills ?? 0}K peak vs ${worstMatch?.kills ?? 0}K trough.`);
+                  if (consistencyScore >= 75)
+                    strengths.push(`Consistency is a strength (${consistencyScore}/100) — your floor games still contribute.`);
+                  const bestAgentRow = [...agentBreakdown].filter((a) => a.count >= 2).sort((a, b) => b.wr - a.wr)[0];
+                  if (bestAgentRow && bestAgentRow.wr >= 60)
+                    strengths.push(`${bestAgentRow.name} is a genuine comfort pick: ${bestAgentRow.wr}% WR, ${bestAgentRow.kd} K/D over ${plural(bestAgentRow.count, "game")}.`);
+                  if (strengths.length === 0) strengths.push("Sample is still building — a few more matches will sharpen the read.");
+                  if (leaks.length === 0) leaks.push("No glaring leaks in this sample — keep the same agent/map pool and stack games.");
 
                   return (
                     <>
@@ -603,7 +832,7 @@ export function AiAnalysisView({
                               <p className="text-[11px] text-gray-300 leading-relaxed">
                                 {archetype} ({grade}) across {matches.length} matches with {wins} wins ({winPct.toFixed(1)}% WR) and {kd.toFixed(2)} K/D.{" "}
                                 {highDeathGames.length > 0
-                                  ? `${highDeathGames.length} high-death games (18+ deaths) kept your carry games from becoming wins.`
+                                  ? `${plural(highDeathGames.length, "high-death game")} (18+ deaths) kept your carry games from becoming wins.`
                                   : "Your survival discipline is keeping you competitive in most lobbies."}
                               </p>
                             </div>
@@ -614,7 +843,9 @@ export function AiAnalysisView({
                               <p className="text-[11px] text-gray-300 leading-relaxed">
                                 Across {matches.length} games you averaged {avgKills.toFixed(1)} kills, {avgDeaths.toFixed(1)} deaths, and {avgAssists.toFixed(1)} assists.{" "}
                                 {topAgent
-                                  ? `Your top pick ${topAgent.name} anchors your pool (${agentBreakdown[0]?.wr ?? winPct.toFixed(0)}% WR).`
+                                  ? agentBreakdown[0] && agentBreakdown[0].wr >= 50
+                                    ? `Your top pick ${topAgent.name} anchors your pool (${agentBreakdown[0].wr}% WR over ${plural(agentBreakdown[0].count, "game")}).`
+                                    : `Your most-played agent is ${topAgent.name}, but at ${agentBreakdown[0]?.wr ?? 0}% WR over ${plural(agentBreakdown[0]?.count ?? 0, "game")} the comfort pick isn't converting — check the agent pool below for what actually wins.`
                                   : "Diversify into 1–2 comfort agents per map."}
                               </p>
                             </div>
@@ -632,10 +863,10 @@ export function AiAnalysisView({
                               </div>
                               <p className="text-[11px] text-gray-300 leading-relaxed">
                                 {bestMatch && worstMatch
-                                  ? `Your fragging swings from ${bestMatch.kills}K on ${bestMapName} to ${worstMatch.kills}K on ${worstMapName}.`
+                                  ? `Your fragging swings from ${bestMatch.kills}K on ${peakMapName} to ${worstMatch.kills}K on ${troughMapName} (consistency ${consistencyScore}/100).`
                                   : "Your combat output fluctuates between maps."}{" "}
                                 {closeLosses.length > 0
-                                  ? `${closeLosses.length} close losses (within 3 rounds) show you are one disciplined anti-eco away from climbing.`
+                                  ? `${plural(closeLosses.length, "close loss", "close losses")} (within 3 rounds) show${closeLosses.length === 1 ? "s" : ""} you are one disciplined anti-eco away from climbing.`
                                   : "Lock in a consistent pre-round plan on weak maps."}
                               </p>
                             </div>
@@ -660,7 +891,7 @@ export function AiAnalysisView({
                               <p className="text-[11px] text-gray-300 leading-relaxed">
                                 You finished with {kills} kills, {deaths} deaths, and {assists} assists ({kd.toFixed(2)} K/D, {avgKills.toFixed(1)} K / {avgDeaths.toFixed(1)} D per game).{" "}
                                 {bestMatch
-                                  ? `Your peak came on ${bestMapName} (${bestMatch.kills}/${bestMatch.deaths}/${bestMatch.assists}, ${bestMatch.teamScore}-${bestMatch.enemyScore}), while ${worstMapName} (${worstMatch?.kills ?? 0}/${worstMatch?.deaths ?? 0}/${worstMatch?.assists ?? 0}) was your toughest lobby.`
+                                  ? `Your peak came on ${peakMapName} (${bestMatch.kills}/${bestMatch.deaths}/${bestMatch.assists}, ${bestMatch.teamScore}-${bestMatch.enemyScore}), while your quietest game was ${troughMapName} (${worstMatch?.kills ?? 0}/${worstMatch?.deaths ?? 0}/${worstMatch?.assists ?? 0}).`
                                   : ""}{" "}
                                 {mistakes[0] || "Focus on first-bullet accuracy and crosshair placement at head height before committing to sprays."}
                               </p>
@@ -673,10 +904,153 @@ export function AiAnalysisView({
                                 Your {assists} assists ({avgAssists.toFixed(1)}/game) and {winPct.toFixed(1)}% win rate across {matches.length} games highlight{" "}
                                 {bestMap ? bestMap : "your comfort maps"} as your strongest RR generator.{" "}
                                 {closeLosses.length > 0
-                                  ? `${closeLosses.length} close losses (within 3 rounds) show that disciplined anti-eco spacing and post-plant crossfires would immediately flip your win rate.`
+                                  ? `${plural(closeLosses.length, "close loss", "close losses")} (within 3 rounds) show${closeLosses.length === 1 ? "s" : ""} that disciplined anti-eco spacing and post-plant crossfires would immediately flip your win rate.`
                                   : improvements[0] || "Play numbers advantage after first blood and avoid dry-peeking Operator angles."}
                               </p>
                             </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Deep dive: score bars, perf tiles, strengths/leaks, pools */}
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4 space-y-3">
+                          <div className="text-[10px] font-black uppercase tracking-wider text-gray-400">
+                            Skill Scores
+                          </div>
+                          {[
+                            { label: "Combat", val: combatScore },
+                            { label: "Survival", val: survivalScore },
+                            { label: "Utility", val: utilityScore },
+                            { label: "Conversion", val: conversionScore },
+                            { label: "Consistency", val: consistencyScore },
+                          ].map((row) => (
+                            <div key={row.label} className="flex items-center gap-3">
+                              <span className="w-24 text-[11px] font-bold text-gray-400">
+                                {row.label}
+                              </span>
+                              <div className="h-1.5 flex-1 rounded-full bg-white/[0.07] overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    row.val >= 65
+                                      ? "bg-emerald-400"
+                                      : row.val >= 45
+                                        ? "bg-amber-400"
+                                        : "bg-[#ff4655]"
+                                  }`}
+                                  style={{ width: `${row.val}%` }}
+                                />
+                              </div>
+                              <span className="w-8 text-right text-[11px] font-mono font-bold text-gray-200">
+                                {row.val}
+                              </span>
+                            </div>
+                          ))}
+                          {perf ? (
+                            <div className="grid grid-cols-3 gap-2 pt-1">
+                              {[
+                                { label: "ACS", val: `${Math.round(perf.acs)}`, sub: `lobby ${Math.round(perf.lobbyAcs)}` },
+                                { label: "ADR", val: `${Math.round(perf.adr)}`, sub: "dmg / round" },
+                                { label: "HS%", val: `${perf.hs.toFixed(1)}%`, sub: "headshots" },
+                                { label: "KAST", val: `${Math.round(perf.kast)}%`, sub: "round impact" },
+                                { label: "FIRST BLOODS", val: `${perf.fk}–${perf.fd}`, sub: "FK vs FD" },
+                                { label: "LOBBY PLACE", val: `#${perf.avgPlace.toFixed(1)}`, sub: `top 3 in ${perf.top3}/${perf.games}` },
+                              ].map((t) => (
+                                <div
+                                  key={t.label}
+                                  className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.05] text-center"
+                                >
+                                  <div className="text-sm font-black text-white font-mono">{t.val}</div>
+                                  <div className="text-[8px] font-bold text-gray-500 mt-0.5">{t.label}</div>
+                                  <div className="text-[9px] text-gray-600">{t.sub}</div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-[11px] text-gray-500">
+                              Match-detail stats (ACS/ADR/HS/KAST) unavailable for this
+                              account right now — analysis is based on scoreboard data.
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div>
+                            <div className="text-[10px] font-black uppercase tracking-wider text-emerald-400 mb-2">
+                              What's Working
+                            </div>
+                            <ul className="space-y-2">
+                              {strengths.slice(0, 4).map((t) => (
+                                <li key={t} className="text-[11px] text-gray-300 leading-relaxed flex gap-2">
+                                  <span className="text-emerald-400 font-black">+</span>
+                                  <span>{t}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-black uppercase tracking-wider text-[#ff7885] mb-2">
+                              What's Leaking
+                            </div>
+                            <ul className="space-y-2">
+                              {leaks.slice(0, 4).map((t) => (
+                                <li key={t} className="text-[11px] text-gray-300 leading-relaxed flex gap-2">
+                                  <span className="text-[#ff4655] font-black">−</span>
+                                  <span>{t}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4">
+                          <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-3">
+                            Agent Pool
+                          </div>
+                          <div className="space-y-2">
+                            {agentBreakdown.map((a) => (
+                              <div key={a.name} className="flex items-center gap-3">
+                                {a.icon && (
+                                  <img src={a.icon} alt={a.name} className="w-7 h-7 rounded-md object-cover" />
+                                )}
+                                <span className="w-20 text-[11px] font-bold text-white truncate">{a.name}</span>
+                                <div className="h-1.5 flex-1 rounded-full bg-white/[0.07] overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full ${a.wr >= 50 ? "bg-emerald-400" : "bg-[#ff4655]"}`}
+                                    style={{ width: `${a.wr}%` }}
+                                  />
+                                </div>
+                                <span className="text-[11px] font-mono text-gray-400 w-28 text-right">
+                                  {a.wr}% WR • {a.kd} K/D • {a.count}g
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4">
+                          <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-3">
+                            Map Pool
+                          </div>
+                          <div className="space-y-2">
+                            {sortedMaps.slice(0, 5).map(([name, st]) => {
+                              const wr = Math.round((st.wins / st.total) * 100);
+                              return (
+                                <div key={name} className="flex items-center gap-3">
+                                  <span className="w-20 text-[11px] font-bold text-white truncate">{name}</span>
+                                  <div className="h-1.5 flex-1 rounded-full bg-white/[0.07] overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full ${wr >= 50 ? "bg-emerald-400" : "bg-[#ff4655]"}`}
+                                      style={{ width: `${wr}%` }}
+                                    />
+                                  </div>
+                                  <span className="text-[11px] font-mono text-gray-400 w-28 text-right">
+                                    {wr}% WR • {st.wins}W–{st.total - st.wins}L
+                                  </span>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       </div>
@@ -1071,7 +1445,7 @@ export function AiAnalysisView({
                               Tailored to your last {matches.length} matches
                             </span>
                           </div>
-                          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 flex-1">
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
                             {[
                               { ...tip1, icon: "🎯" },
                               { ...tip2, icon: "🛡️" },
