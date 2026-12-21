@@ -265,7 +265,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
     // appears as soon as core-game provisions (the backend checks core-game
     // before pregame on every call), instead of up to 5s later.
     const intervalMs =
-      partyData?.state === "MATCHMAKING" || matchData?.phase === "pregame" ? 2000 : 5000;
+      partyData?.state === "MATCHMAKING" || matchData?.phase === "pregame" ? 1000 : 5000;
     const timer = setInterval(() => {
       syncAll(selectedAccount, true);
     }, intervalMs);
