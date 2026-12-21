@@ -388,7 +388,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
   const chartMatches = [...matches].reverse();
   const chartMax = Math.max(50, Math.ceil(Math.max(...matches.map((m) => m.rrChange), 0) / 10) * 10);
   const chartMin = Math.min(-10, Math.floor(Math.min(...matches.map((m) => m.rrChange), 0) / 10) * 10);
-  const CW = 720;
+  const CW = 1200;
   const CH = 210;
   const padL = 36;
   const padR = 8;
@@ -397,7 +397,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
   const y = (v: number) =>
     padT + ((chartMax - v) / (chartMax - chartMin)) * (CH - padT - padB);
   const slot = chartMatches.length ? (CW - padL - padR) / chartMatches.length : 0;
-  const barW = Math.min(34, slot * 0.55);
+  const barW = Math.min(56, slot * 0.55);
   const gridValues: number[] = [];
   for (let v = chartMin; v <= chartMax; v += 10) gridValues.push(v);
 
@@ -408,7 +408,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto w-full max-w-[960px] px-6 py-6 space-y-4">
+      <div className="w-full px-6 py-6 space-y-4">
         {/* Header */}
         <div className={sectionCard}>
           <div className="flex items-start justify-between gap-4">
@@ -600,7 +600,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
                     <span className={sectionLabel}>Performance vs Lobby</span>
                   </div>
                   <p className="text-sm font-black text-emerald-400 mt-1.5">{perfVerdict}</p>
-                  <div className="grid grid-cols-3 gap-3 mt-3">
+                  <div className="grid grid-cols-3 xl:grid-cols-6 gap-3 mt-3">
                     {[
                       {
                         label: "ACS",
@@ -768,7 +768,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
                   </span>
                 </span>
               </div>
-              <div className="grid grid-cols-5 gap-2.5 mt-4">
+              <div className="grid grid-cols-5 min-[1500px]:grid-cols-10 gap-2.5 mt-4">
                 {matches.map((m) => {
                   const draw = isDraw(m);
                   const agent = m.agentId ? agents[m.agentId] : undefined;
@@ -856,7 +856,7 @@ export function MmrCheckerView({ accounts, activeAccount }: MmrCheckerViewProps)
             {/* Agent performance */}
             <div className={sectionCard}>
               <h2 className="text-sm font-black text-white">Agent Performance (Win Rate)</h2>
-              <div className="grid grid-cols-2 gap-2.5 mt-4">
+              <div className="grid grid-cols-2 xl:grid-cols-3 gap-2.5 mt-4">
                 {stats.agentRows.map((row) => {
                   const agent = agents[row.agentId];
                   const pct = Math.round(row.winRate * 100);
