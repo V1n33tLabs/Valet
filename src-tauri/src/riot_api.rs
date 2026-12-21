@@ -2204,7 +2204,27 @@ pub async fn fetch_live_match(
                                     }
                                 }
 
-                                // Probe: pregame loadouts may list more than allies.
+                                // Enemy roster cache: pregame loadouts reveal the
+                                // enemy team once; agent picks then update via the
+                                // pregame payload, so later polls skip local chat.
+                                let enemy_cache = PREGAME_ENEMY_CACHE
+                                    .get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+                                if seen.is_empty() {
+                                    let cached = {
+                                        let guard = enemy_cache.lock().await;
+                                        guard.get(match_id).cloned()
+                                    };
+                                    if let Some(enemies) = cached {
+                                        for ep in enemies {
+                                            if !ally_set.contains(&ep) && seen.insert(ep.clone()) {
+                                                raw_players.push((ep, None, "Red".to_string(), 0, false, None));
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Pregame loadouts list ALL 10 players during agent select
+                                // (proven 2026-12-21) — this is the enemy-team route.
                                 if seen.is_empty() {
                                     if let Ok(lr) = client
                                         .get(format!("{}/pregame/v1/matches/{}/loadouts", glz_base, match_id))
@@ -2225,25 +2245,6 @@ pub async fn fetch_live_match(
                                                 if !ally_set.contains(&ep) && seen.insert(ep.clone()) {
                                                     raw_players.push((ep, None, "Red".to_string(), 0, false, None));
                                                 }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Enemy roster cache: the match chat room reveals the
-                                // enemy team once; agent picks then update via the
-                                // pregame payload, so later polls skip local chat.
-                                let enemy_cache = PREGAME_ENEMY_CACHE
-                                    .get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
-                                if seen.is_empty() {
-                                    let cached = {
-                                        let guard = enemy_cache.lock().await;
-                                        guard.get(match_id).cloned()
-                                    };
-                                    if let Some(enemies) = cached {
-                                        for ep in enemies {
-                                            if !ally_set.contains(&ep) && seen.insert(ep.clone()) {
-                                                raw_players.push((ep, None, "Red".to_string(), 0, false, None));
                                             }
                                         }
                                     }
