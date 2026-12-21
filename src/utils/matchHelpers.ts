@@ -134,7 +134,7 @@ export async function resolveMapAsset(mapUrl: string): Promise<ResolvedMapAsset>
         const json = await resp.json();
         for (const m of json.data ?? []) {
           if (m.mapUrl && m.displayName) {
-            mapAssetsCache.set(m.mapUrl.toLowerCase(), {
+            const asset = {
               name: m.displayName,
               splashUrl: m.splash || m.listViewIcon || null,
               minimapUrl: m.displayIcon || null,
@@ -143,7 +143,10 @@ export async function resolveMapAsset(mapUrl: string): Promise<ResolvedMapAsset>
               yMultiplier: m.yMultiplier ?? 0,
               xScalarToAdd: m.xScalarToAdd ?? 0,
               yScalarToAdd: m.yScalarToAdd ?? 0,
-            });
+            };
+            mapAssetsCache.set(m.mapUrl.toLowerCase(), asset);
+            if (m.uuid) mapAssetsCache.set(String(m.uuid).toLowerCase(), asset);
+            mapAssetsCache.set(m.displayName.toLowerCase(), asset);
           }
         }
       }
@@ -154,6 +157,8 @@ export async function resolveMapAsset(mapUrl: string): Promise<ResolvedMapAsset>
   const found = mapUrl ? mapAssetsCache.get(mapUrl.toLowerCase()) : undefined;
   if (found) return found;
   const fallbackName = await resolveMapName(mapUrl);
+  const byName = mapAssetsCache.get(fallbackName.toLowerCase());
+  if (byName) return byName;
   return {
     name: fallbackName,
     splashUrl: null,
