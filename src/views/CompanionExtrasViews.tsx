@@ -3019,28 +3019,28 @@ const SCENARIO_ASSETS: Record<
 > = {
   Competitive: {
     mapName: "Ascent",
-    mapImg: "https://media.valorant-api.com/maps/7eaecc1b-4337-bbf6-6ab9-04b8f06b3319/listviewicon.png",
+    mapImg: "https://media.valorant-api.com/maps/7eaecc1b-4337-bbf6-6ab9-04b8f06b3319/splash.png",
     agentName: "Jett",
     agentImg: "https://media.valorant-api.com/agents/add6443a-41bd-e414-f6ad-e58d267f4e95/displayicon.png",
     score: "11 - 6",
   },
   Deathmatch: {
     mapName: "Breeze",
-    mapImg: "https://media.valorant-api.com/maps/2fb9a4fd-47b8-4e7d-a969-74b4046ebd53/listviewicon.png",
+    mapImg: "https://media.valorant-api.com/maps/2fb9a4fd-47b8-4e7d-a969-74b4046ebd53/splash.png",
     agentName: "Reyna",
     agentImg: "https://media.valorant-api.com/agents/a3bfb853-43b2-7238-a4f1-ad90e9e46bcc/displayicon.png",
     score: "",
   },
   "Team DM": {
     mapName: "Piazza",
-    mapImg: "https://media.valorant-api.com/maps/de28aa9b-4cbe-1003-320e-6cb3ec309557/listviewicon.png",
+    mapImg: "https://media.valorant-api.com/maps/de28aa9b-4cbe-1003-320e-6cb3ec309557/splash.png",
     agentName: "Clove",
     agentImg: "https://media.valorant-api.com/agents/1dbf2edd-4729-0984-3115-daa5eed44993/displayicon.png",
     score: "68 - 54",
   },
   "Agent Select": {
     mapName: "Split",
-    mapImg: "https://media.valorant-api.com/maps/d960549e-485c-e861-8d71-aa9d1aed12a2/listviewicon.png",
+    mapImg: "https://media.valorant-api.com/maps/d960549e-485c-e861-8d71-aa9d1aed12a2/splash.png",
     agentName: "Omen",
     agentImg: "https://media.valorant-api.com/agents/8e253930-4c05-31dd-1b6c-968525494517/displayicon.png",
     score: "",

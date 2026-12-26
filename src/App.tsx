@@ -306,8 +306,8 @@ export function App() {
           const largeImg =
             cfg.agent && cfg.agentMain && agent?.iconUrl
               ? agent.iconUrl
-              : cfg.mapImage && (mapAsset.listViewUrl || mapAsset.splashUrl)
-              ? mapAsset.listViewUrl || mapAsset.splashUrl
+              : cfg.mapImage && (mapAsset.splashUrl || mapAsset.listViewUrl)
+              ? mapAsset.splashUrl || mapAsset.listViewUrl
               : null;
 
           const smallImg =
