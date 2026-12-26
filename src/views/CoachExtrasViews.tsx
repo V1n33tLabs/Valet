@@ -332,6 +332,11 @@ const ROUTINE: Phase[] = [
   { name: "Utility reps", detail: "Your agent's 3 key lineups on today's map, 5 clean reps each.", seconds: 240 },
 ];
 
+// Local calendar day (YYYY-MM-DD) — toISOString() is UTC, which in IST
+// would credit a post-midnight warmup to the previous day.
+const localDay = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
 export function WarmupView() {
   const [phaseIdx, setPhaseIdx] = useState(0);
   const [remaining, setRemaining] = useState(ROUTINE[0].seconds);
@@ -363,8 +368,8 @@ export function WarmupView() {
     const days = new Set(history);
     let count = 0;
     const d = new Date();
-    if (!days.has(d.toISOString().slice(0, 10))) d.setDate(d.getDate() - 1);
-    while (days.has(d.toISOString().slice(0, 10))) {
+    if (!days.has(localDay(d))) d.setDate(d.getDate() - 1);
+    while (days.has(localDay(d))) {
       count++;
       d.setDate(d.getDate() - 1);
     }
@@ -375,7 +380,7 @@ export function WarmupView() {
     const next = done.map((v, i) => (i === idx ? true : v));
     setDone(next);
     if (next.every(Boolean)) {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = localDay(new Date());
       if (!history.includes(today)) {
         const h = [...history, today];
         setHistory(h);
@@ -401,7 +406,7 @@ export function WarmupView() {
   const allDone = done.every(Boolean);
 
   return (
-    <div className="p-5 space-y-4 max-w-3xl mx-auto w-full">
+    <div className="p-5 space-y-4 w-full">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-lg font-black text-white">Daily Warmup</h2>
@@ -457,7 +462,7 @@ export function WarmupView() {
         )}
       </div>
 
-      <div className="space-y-2">
+      <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
         {ROUTINE.map((p, i) => (
           <button
             key={p.name}
