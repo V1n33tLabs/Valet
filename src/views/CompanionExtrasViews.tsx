@@ -919,11 +919,11 @@ export function AiAnalysisView({
                   return (
                     <>
                       {/* Crimson Headline Roast / Summary Banner */}
-                      <div className="p-4 rounded-xl bg-gradient-to-r from-[#ff4655] to-[#c92a37] text-white shadow-lg shadow-[#ff4655]/20 flex items-center gap-3.5">
+                      <div className="p-5 rounded-2xl bg-gradient-to-r from-[#ff4655] via-[#e83347] to-[#8f1d2c] text-white shadow-[0_16px_40px_rgba(255,70,85,0.28)] border border-white/15 flex items-center gap-3.5">
                         <div className="w-9 h-9 rounded-full bg-black/25 border border-white/20 flex items-center justify-center shrink-0 text-sm font-black">
                           “
                         </div>
-                        <p className="text-xs sm:text-sm font-bold leading-relaxed">
+                        <p className="text-sm sm:text-base font-extrabold leading-relaxed tracking-tight">
                           {headlineQuote}
                         </p>
                       </div>
@@ -935,7 +935,7 @@ export function AiAnalysisView({
                       {/* 2-Column Rich Breakdown: Performance Overview & Deep Dive Analysis */}
                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                         {/* Left: Performance Overview */}
-                        <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] overflow-hidden">
+                        <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] overflow-hidden">
                           <div className="px-4 py-3 border-b border-white/[0.05] flex items-center justify-between">
                             <span className="text-xs font-black text-white">Performance Overview</span>
                             <span className={`text-xs font-black px-2 py-0.5 rounded bg-white/[0.05] ${gradeColor}`}>
@@ -943,22 +943,22 @@ export function AiAnalysisView({
                             </span>
                           </div>
                           <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div className="p-3 rounded-lg bg-[#0d1420] border border-sky-500/20 space-y-1.5">
+                            <div className="p-3 rounded-xl bg-gradient-to-b from-sky-500/[0.10] to-white/[0.02] border border-sky-400/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] space-y-1.5">
                               <div className="text-[10px] font-black uppercase tracking-wider text-sky-400">
                                 AI RATING
                               </div>
-                              <p className="text-[11px] text-gray-300 leading-relaxed">
+                              <p className="text-xs text-gray-200 leading-relaxed">
                                 {archetype} ({grade}) across {matches.length} matches with {wins} wins ({winPct.toFixed(1)}% WR) and {kd.toFixed(2)} K/D.{" "}
                                 {highDeathGames.length > 0
                                   ? `${plural(highDeathGames.length, "high-death game")} (18+ deaths) kept your carry games from becoming wins.`
                                   : "Your survival discipline is keeping you competitive in most lobbies."}
                               </p>
                             </div>
-                            <div className="p-3 rounded-lg bg-[#0d0e14] border border-white/[0.05] space-y-1.5">
-                              <div className="text-[10px] font-black uppercase tracking-wider text-gray-400">
+                            <div className="p-3 rounded-xl bg-white/[0.035] border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] space-y-1.5">
+                              <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200">
                                 AGENT CONTEXT
                               </div>
-                              <p className="text-[11px] text-gray-300 leading-relaxed">
+                              <p className="text-xs text-gray-200 leading-relaxed">
                                 Across {matches.length} games you averaged {avgKills.toFixed(1)} kills, {avgDeaths.toFixed(1)} deaths, and {avgAssists.toFixed(1)} assists.{" "}
                                 {topAgent
                                   ? agentBreakdown[0] && agentBreakdown[0].wr >= 50
@@ -967,19 +967,19 @@ export function AiAnalysisView({
                                   : "Diversify into 1–2 comfort agents per map."}
                               </p>
                             </div>
-                            <div className="p-3 rounded-lg bg-[#0d1420] border border-sky-500/20 space-y-1.5">
+                            <div className="p-3 rounded-xl bg-gradient-to-b from-sky-500/[0.10] to-white/[0.02] border border-sky-400/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] space-y-1.5">
                               <div className="text-[10px] font-black uppercase tracking-wider text-sky-400">
                                 Recommended Agent
                               </div>
-                              <p className="text-[11px] text-gray-300 leading-relaxed">
+                              <p className="text-xs text-gray-200 leading-relaxed">
                                 {recommendedAgent} — fits your {avgKills.toFixed(1)} K/game pace. Use utility to gather solo info so you can fight less blindly and cut deaths.
                               </p>
                             </div>
-                            <div className="p-3 rounded-lg bg-[#0d0e14] border border-white/[0.05] space-y-1.5">
-                              <div className="text-[10px] font-black uppercase tracking-wider text-gray-400">
+                            <div className="p-3 rounded-xl bg-white/[0.035] border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] space-y-1.5">
+                              <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200">
                                 COMBAT CONSISTENCY
                               </div>
-                              <p className="text-[11px] text-gray-300 leading-relaxed">
+                              <p className="text-xs text-gray-200 leading-relaxed">
                                 {bestMatch && worstMatch
                                   ? `Your fragging swings from ${bestMatch.kills}K on ${peakMapName} to ${worstMatch.kills}K on ${troughMapName} (consistency ${consistencyScore}/100).`
                                   : "Your combat output fluctuates between maps."}{" "}
@@ -992,7 +992,7 @@ export function AiAnalysisView({
                         </div>
 
                         {/* Right: Deep Dive Analysis */}
-                        <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] overflow-hidden">
+                        <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] overflow-hidden">
                           <div className="px-4 py-3 border-b border-white/[0.05] flex items-center justify-between">
                             <span className="text-xs font-black uppercase tracking-wider text-white">
                               DEEP DIVE ANALYSIS
@@ -1002,11 +1002,11 @@ export function AiAnalysisView({
                             </span>
                           </div>
                           <div className="p-4 space-y-3">
-                            <div className="p-3.5 rounded-lg bg-[#0d0e14] border border-white/[0.05] space-y-1.5">
+                            <div className="p-3.5 rounded-xl bg-white/[0.035] border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] space-y-1.5">
                               <div className="text-[10px] font-black uppercase tracking-wider text-[#ff4655]">
                                 COMBAT PROFICIENCY
                               </div>
-                              <p className="text-[11px] text-gray-300 leading-relaxed">
+                              <p className="text-xs text-gray-200 leading-relaxed">
                                 You finished with {kills} kills, {deaths} deaths, and {assists} assists ({kd.toFixed(2)} K/D, {avgKills.toFixed(1)} K / {avgDeaths.toFixed(1)} D per game).{" "}
                                 {bestMatch
                                   ? `Your peak came on ${peakMapName} (${bestMatch.kills}/${bestMatch.deaths}/${bestMatch.assists}, ${bestMatch.teamScore}-${bestMatch.enemyScore}), while your quietest game was ${troughMapName} (${worstMatch?.kills ?? 0}/${worstMatch?.deaths ?? 0}/${worstMatch?.assists ?? 0}).`
@@ -1014,11 +1014,11 @@ export function AiAnalysisView({
                                 {mistakes[0] || "Focus on first-bullet accuracy and crosshair placement at head height before committing to sprays."}
                               </p>
                             </div>
-                            <div className="p-3.5 rounded-lg bg-[#0d0e14] border border-white/[0.05] space-y-1.5">
+                            <div className="p-3.5 rounded-xl bg-white/[0.035] border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] space-y-1.5">
                               <div className="text-[10px] font-black uppercase tracking-wider text-amber-400">
                                 TACTICAL &amp; ECONOMIC
                               </div>
-                              <p className="text-[11px] text-gray-300 leading-relaxed">
+                              <p className="text-xs text-gray-200 leading-relaxed">
                                 Your {assists} assists ({avgAssists.toFixed(1)}/game) and {winPct.toFixed(1)}% win rate across {matches.length} games highlight{" "}
                                 {bestMap ? bestMap : "your comfort maps"} as your strongest RR generator.{" "}
                                 {closeLosses.length > 0
@@ -1032,8 +1032,8 @@ export function AiAnalysisView({
 
                       {/* Deep dive: score bars, perf tiles, strengths/leaks, pools */}
                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                        <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4 space-y-3">
-                          <div className="text-[10px] font-black uppercase tracking-wider text-gray-400">
+                        <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4 space-y-3">
+                          <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200">
                             Skill Scores
                           </div>
                           {[
@@ -1047,14 +1047,14 @@ export function AiAnalysisView({
                               <span className="w-24 text-[11px] font-bold text-gray-400">
                                 {row.label}
                               </span>
-                              <div className="h-1.5 flex-1 rounded-full bg-white/[0.07] overflow-hidden">
+                              <div className="h-2.5 flex-1 rounded-full bg-white/[0.06] shadow-[inset_0_1px_2px_rgba(0,0,0,0.6)] overflow-hidden">
                                 <div
                                   className={`h-full rounded-full ${
                                     row.val >= 65
-                                      ? "bg-emerald-400"
+                                      ? "bg-gradient-to-r from-emerald-500 to-emerald-300 shadow-[0_0_10px_rgba(52,211,153,0.45)]"
                                       : row.val >= 45
-                                        ? "bg-amber-400"
-                                        : "bg-[#ff4655]"
+                                        ? "bg-gradient-to-r from-amber-500 to-amber-300 shadow-[0_0_10px_rgba(251,191,36,0.4)]"
+                                        : "bg-gradient-to-r from-[#d92c3c] to-[#ff6b78] shadow-[0_0_10px_rgba(255,70,85,0.4)]"
                                   }`}
                                   style={{ width: `${row.val}%` }}
                                 />
@@ -1076,9 +1076,9 @@ export function AiAnalysisView({
                               ].map((t) => (
                                 <div
                                   key={t.label}
-                                  className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.05] text-center"
+                                  className="p-3.5 rounded-xl bg-white/[0.035] border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] text-center"
                                 >
-                                  <div className="text-sm font-black text-white font-mono">{t.val}</div>
+                                  <div className="text-xl font-black text-white font-mono tracking-tight">{t.val}</div>
                                   <div className="text-[8px] font-bold text-gray-500 mt-0.5">{t.label}</div>
                                   <div className="text-[9px] text-gray-600">{t.sub}</div>
                                 </div>
@@ -1092,14 +1092,14 @@ export function AiAnalysisView({
                           )}
                         </div>
 
-                        <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
                           <div>
                             <div className="text-[10px] font-black uppercase tracking-wider text-emerald-400 mb-2">
                               What's Working
                             </div>
                             <ul className="space-y-2">
                               {strengths.slice(0, 4).map((t) => (
-                                <li key={t} className="text-[11px] text-gray-300 leading-relaxed flex gap-2">
+                                <li key={t} className="text-xs text-gray-200 leading-relaxed flex gap-2">
                                   <span className="text-emerald-400 font-black">+</span>
                                   <span>{t}</span>
                                 </li>
@@ -1112,7 +1112,7 @@ export function AiAnalysisView({
                             </div>
                             <ul className="space-y-2">
                               {leaks.slice(0, 4).map((t) => (
-                                <li key={t} className="text-[11px] text-gray-300 leading-relaxed flex gap-2">
+                                <li key={t} className="text-xs text-gray-200 leading-relaxed flex gap-2">
                                   <span className="text-[#ff4655] font-black">−</span>
                                   <span>{t}</span>
                                 </li>
@@ -1123,20 +1123,20 @@ export function AiAnalysisView({
                       </div>
 
                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                        <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4">
-                          <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-3">
+                        <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4">
+                          <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200 mb-3">
                             Agent Pool
                           </div>
                           <div className="space-y-2">
                             {agentBreakdown.map((a) => (
                               <div key={a.name} className="flex items-center gap-3">
                                 {a.icon && (
-                                  <img src={a.icon} alt={a.name} className="w-7 h-7 rounded-md object-cover" />
+                                  <img src={a.icon} alt={a.name} className="w-9 h-9 rounded-lg object-cover border border-white/15 shadow" />
                                 )}
-                                <span className="w-20 text-[11px] font-bold text-white truncate">{a.name}</span>
-                                <div className="h-1.5 flex-1 rounded-full bg-white/[0.07] overflow-hidden">
+                                <span className="w-24 text-xs font-extrabold text-white truncate">{a.name}</span>
+                                <div className="h-2.5 flex-1 rounded-full bg-white/[0.06] shadow-[inset_0_1px_2px_rgba(0,0,0,0.6)] overflow-hidden">
                                   <div
-                                    className={`h-full rounded-full ${a.wr >= 50 ? "bg-emerald-400" : "bg-[#ff4655]"}`}
+                                    className={`h-full rounded-full ${a.wr >= 50 ? "bg-gradient-to-r from-emerald-500 to-emerald-300 shadow-[0_0_10px_rgba(52,211,153,0.45)]" : "bg-gradient-to-r from-[#d92c3c] to-[#ff6b78] shadow-[0_0_10px_rgba(255,70,85,0.4)]"}`}
                                     style={{ width: `${a.wr}%` }}
                                   />
                                 </div>
@@ -1147,8 +1147,8 @@ export function AiAnalysisView({
                             ))}
                           </div>
                         </div>
-                        <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4">
-                          <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-3">
+                        <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4">
+                          <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200 mb-3">
                             Map Pool
                           </div>
                           <div className="space-y-2">
@@ -1156,10 +1156,10 @@ export function AiAnalysisView({
                               const wr = Math.round((st.wins / st.total) * 100);
                               return (
                                 <div key={name} className="flex items-center gap-3">
-                                  <span className="w-20 text-[11px] font-bold text-white truncate">{name}</span>
-                                  <div className="h-1.5 flex-1 rounded-full bg-white/[0.07] overflow-hidden">
+                                  <span className="w-24 text-xs font-extrabold text-white truncate">{name}</span>
+                                  <div className="h-2.5 flex-1 rounded-full bg-white/[0.06] shadow-[inset_0_1px_2px_rgba(0,0,0,0.6)] overflow-hidden">
                                     <div
-                                      className={`h-full rounded-full ${wr >= 50 ? "bg-emerald-400" : "bg-[#ff4655]"}`}
+                                      className={`h-full rounded-full ${wr >= 50 ? "bg-gradient-to-r from-emerald-500 to-emerald-300 shadow-[0_0_10px_rgba(52,211,153,0.45)]" : "bg-gradient-to-r from-[#d92c3c] to-[#ff6b78] shadow-[0_0_10px_rgba(255,70,85,0.4)]"}`}
                                       style={{ width: `${wr}%` }}
                                     />
                                   </div>
@@ -1177,14 +1177,14 @@ export function AiAnalysisView({
                       {hasRoundLab && (
                         <>
                         <div className="flex items-baseline gap-3 pt-2">
-                          <h3 className="text-base font-black text-white">Round Lab</h3>
+                          <h3 className="text-lg font-black tracking-tight text-white">Round Lab</h3>
                           <span className="text-[11px] text-gray-500">
                             Side split, economy, habits, swing moments &amp; benchmark radar from your recent matches
                           </span>
                         </div>
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                          <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4">
-                            <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-3">
+                          <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4">
+                            <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200 mb-3">
                               Side Split & Economy
                             </div>
                             <div className="space-y-2.5">
@@ -1200,9 +1200,9 @@ export function AiAnalysisView({
                                   return (
                                     <div key={row.label} className="flex items-center gap-3">
                                       <span className="w-24 text-[11px] font-bold text-white">{row.label}</span>
-                                      <div className="h-1.5 flex-1 rounded-full bg-white/[0.07] overflow-hidden">
+                                      <div className="h-2.5 flex-1 rounded-full bg-white/[0.06] shadow-[inset_0_1px_2px_rgba(0,0,0,0.6)] overflow-hidden">
                                         <div
-                                          className={`h-full rounded-full ${wr >= 50 ? "bg-emerald-400" : "bg-[#ff4655]"}`}
+                                          className={`h-full rounded-full ${wr >= 50 ? "bg-gradient-to-r from-emerald-500 to-emerald-300 shadow-[0_0_10px_rgba(52,211,153,0.45)]" : "bg-gradient-to-r from-[#d92c3c] to-[#ff6b78] shadow-[0_0_10px_rgba(255,70,85,0.4)]"}`}
                                           style={{ width: `${wr}%` }}
                                         />
                                       </div>
@@ -1233,8 +1233,8 @@ export function AiAnalysisView({
                             </div>
                           </div>
 
-                          <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4">
-                            <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-3">
+                          <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4">
+                            <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200 mb-3">
                               Habit Detectors
                             </div>
                             <div className="grid grid-cols-2 gap-2">
@@ -1248,12 +1248,12 @@ export function AiAnalysisView({
                                 { label: "Clutch wins", val: detectors.clutchWins, bad: false, hint: "last alive vs 2+" },
                                 { label: "Exit frags", val: detectors.exitFrags, bad: true, hint: "low-impact kills" },
                               ].map((t) => (
-                                <div key={t.label} className="p-2.5 rounded-lg bg-[#0d0e14] border border-white/[0.05]">
-                                  <div className={`text-base font-black font-mono ${t.val === 0 ? "text-gray-500" : t.bad ? "text-[#ff9aa4]" : "text-emerald-300"}`}>
+                                <div key={t.label} className={`p-3.5 rounded-xl border shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] ${t.bad ? "bg-gradient-to-b from-[#ff4655]/[0.09] to-white/[0.02] border-[#ff4655]/20" : "bg-gradient-to-b from-emerald-400/[0.09] to-white/[0.02] border-emerald-400/20"}`}>
+                                  <div className={`text-2xl font-black font-mono tracking-tight ${t.val === 0 ? "text-gray-500" : t.bad ? "text-[#ff9aa4]" : "text-emerald-300"}`}>
                                     {t.val}
                                   </div>
-                                  <div className="text-[9px] font-bold text-gray-400 uppercase">{t.label}</div>
-                                  <div className="text-[9px] text-gray-600">{t.hint}</div>
+                                  <div className="text-[10px] font-extrabold text-gray-200 uppercase tracking-wider mt-0.5">{t.label}</div>
+                                  <div className="text-[10px] text-gray-500">{t.hint}</div>
                                 </div>
                               ))}
                             </div>
@@ -1277,8 +1277,8 @@ export function AiAnalysisView({
                             )}
                           </div>
 
-                          <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4">
-                            <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-1">
+                          <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4">
+                            <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200 mb-1">
                               Benchmark Radar
                             </div>
                             <p className="text-[10px] text-gray-600 mb-2">You vs solid-rank benchmark</p>
@@ -1298,7 +1298,7 @@ export function AiAnalysisView({
                                 return `${cx + r * Math.cos(a)},${cy + r * Math.sin(a)}`;
                               };
                               return (
-                                <svg viewBox="0 0 220 192" className="w-full max-w-[260px] mx-auto">
+                                <svg viewBox="0 0 220 192" className="w-full max-w-[330px] mx-auto">
                                   {[0.33, 0.66, 1].map((ring) => (
                                     <polygon
                                       key={ring}
@@ -1350,8 +1350,8 @@ export function AiAnalysisView({
                       {/* Bottom Row: Shareable Card Preview + Actionable Tips */}
                       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                         {/* Left: Shareable Card Preview */}
-                        <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4 flex flex-col justify-between gap-3">
-                          <div className="text-[10px] font-black uppercase tracking-wider text-gray-400">
+                        <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4 flex flex-col justify-between gap-3">
+                          <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200">
                             SHAREABLE CARD PREVIEW
                           </div>
                           <div className="rounded-xl overflow-hidden border border-[#ff4655]/40 bg-[#111722] shadow-xl">
@@ -1728,7 +1728,7 @@ export function AiAnalysisView({
                         </div>
 
                         {/* Right: Actionable Tips (3 side-by-side cards filling height) */}
-                        <div className="lg:col-span-2 rounded-xl bg-[#090a0f] border border-white/[0.06] p-5 flex flex-col gap-4">
+                        <div className="lg:col-span-2 rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-5 flex flex-col gap-4">
                           <div className="flex items-center justify-between">
                             <div className="text-xs font-black uppercase tracking-wider text-amber-400 flex items-center gap-2">
                               <span>⚡</span> ACTIONABLE TIPS
