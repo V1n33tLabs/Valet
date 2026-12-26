@@ -133,6 +133,12 @@ async fn store_tokens(key: String, tokens: &RiotTokens) {
     guard.insert(key, (std::time::Instant::now(), tokens.clone()));
 }
 
+async fn evict_cached_tokens(key: &str) {
+    let cache = TOKEN_CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = cache.lock().await;
+    guard.remove(key);
+}
+
 pub async fn get_tokens_from_lockfile() -> Result<RiotTokens, String> {
     let lockfile_path = get_lockfile_path()?;
     if !lockfile_path.exists() {
@@ -1738,22 +1744,116 @@ async fn fetch_match_history_for_puuid(
         }
     }
 
-    // 2. Fetch all-mode match history
+    // 2. Fetch all-mode match history with status check and retry (429 / 5xx / stale 401 token / empty body).
+    // Calling .json() directly on an unchecked response caused opaque "Invalid match history JSON:
+    // error decoding response body" errors whenever Riot PD rate-limited or returned an empty/error body.
     let hist_url = format!(
         "{}/match-history/v1/history/{}?startIndex={}&endIndex={}",
         pd_base, subject_puuid, start, end
     );
-    let hist_resp = client
-        .get(&hist_url)
-        .headers(headers.clone())
-        .send()
-        .await
-        .map_err(|e| format!("Failed to fetch match history: {}", e))?;
+    let mut refreshed_token = false;
+    let mut hist_json: Option<Value> = None;
+    let mut last_err = String::new();
+    for attempt in 0..3u32 {
+        let hist_resp = match client
+            .get(&hist_url)
+            .headers(headers.clone())
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("Failed to fetch match history: {}", e);
+                if attempt < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(500 * (attempt as u64 + 1))).await;
+                    continue;
+                }
+                break;
+            }
+        };
 
-    let hist_json: Value = hist_resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid match history JSON: {}", e))?;
+        let status = hist_resp.status();
+        let status_code = status.as_u16();
+        let retry_after_ms = hist_resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|secs| (secs * 1000).clamp(500, 2500));
+
+        if status_code == 401 && !refreshed_token {
+            if let Some(pid) = profile_id {
+                refreshed_token = true;
+                evict_cached_tokens(&format!("profile:{}", pid)).await;
+                if let Ok(fresh) = get_tokens_from_profile(pid).await {
+                    if let Ok(auth_val) = HeaderValue::from_str(&format!("Bearer {}", fresh.access_token)) {
+                        headers.insert(AUTHORIZATION, auth_val);
+                    }
+                    if let Ok(ent_val) = HeaderValue::from_str(&fresh.entitlements_token) {
+                        headers.insert("X-Riot-Entitlements-JWT", ent_val);
+                    }
+                    continue;
+                }
+            }
+        }
+
+        if status_code == 429 && attempt < 2 {
+            let wait_ms = retry_after_ms.unwrap_or(700 * (attempt as u64 + 1));
+            last_err = format!("Match history rate-limited (HTTP 429)");
+            tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+            continue;
+        }
+
+        if status.is_server_error() && attempt < 2 {
+            last_err = format!("Match history service error (HTTP {})", status_code);
+            tokio::time::sleep(std::time::Duration::from_millis(500 * (attempt as u64 + 1))).await;
+            continue;
+        }
+
+        let body = hist_resp
+            .text()
+            .await
+            .map_err(|e| format!("Failed to read match history response: {}", e))?;
+
+        if !status.is_success() {
+            let snippet = body.trim().chars().take(160).collect::<String>();
+            if snippet.is_empty() {
+                last_err = format!("Match history HTTP {}", status_code);
+            } else {
+                last_err = format!("Match history HTTP {}: {}", status_code, snippet);
+            }
+            break;
+        }
+
+        if body.trim().is_empty() {
+            last_err = "Match history returned an empty response".to_string();
+            if attempt < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(400 * (attempt as u64 + 1))).await;
+                continue;
+            }
+            break;
+        }
+
+        match serde_json::from_str::<Value>(&body) {
+            Ok(parsed) => {
+                hist_json = Some(parsed);
+                break;
+            }
+            Err(e) => {
+                let snippet = body.trim().chars().take(120).collect::<String>();
+                last_err = format!("Invalid match history JSON ({}): {}", e, snippet);
+                break;
+            }
+        }
+    }
+
+    let hist_json = hist_json.ok_or_else(|| {
+        if last_err.is_empty() {
+            "Failed to fetch match history".to_string()
+        } else {
+            last_err
+        }
+    })?;
 
     let matches_arr = hist_json["History"]
         .as_array()
