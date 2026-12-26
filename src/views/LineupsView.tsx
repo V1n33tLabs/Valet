@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { MapPin, ArrowLeft, ChevronLeft, ChevronRight, Image as ImageIcon, Film } from "lucide-react";
+import { MapPin, ArrowLeft, ChevronLeft, ChevronRight, Image as ImageIcon, Film, X } from "lucide-react";
 import { mapLineupAbilityName, matchesPrimaryLineupAbility } from "../utils/matchHelpers";
 import { LineupFinder } from "./LineupFinder";
 
@@ -162,6 +162,7 @@ export function LineupsView() {
   const [detail, setDetail] = useState<LineupDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
   const [mode, setMode] = useState<"browse" | "finder">("browse");
   const [showLineups, setShowLineups] = useState<boolean>(
     () => localStorage.getItem("valet_show_lineups") !== "0"
@@ -693,11 +694,17 @@ export function LineupsView() {
                           className="w-full h-full border-0"
                         />
                       ) : (
-                        <img
-                          src={viewerImages[stepIndex]?.url}
-                          alt={selectedItem.title}
-                          className="w-full h-full object-contain"
-                        />
+                        <button
+                          className="w-full h-full cursor-zoom-in"
+                          onClick={() => setLightboxOpen(true)}
+                          title="Tap to enlarge"
+                        >
+                          <img
+                            src={viewerImages[stepIndex]?.url}
+                            alt={selectedItem.title}
+                            className="w-full h-full object-contain"
+                          />
+                        </button>
                       )}
                     </div>
 
@@ -829,6 +836,47 @@ export function LineupsView() {
       </>
       )}
       </>
+      )}
+
+      {lightboxOpen && viewerImages[stepIndex]?.kind === "image" && (
+        <div
+          className="fixed inset-0 z-50 bg-black/92 backdrop-blur-sm flex items-center justify-center p-6"
+          onClick={() => setLightboxOpen(false)}
+        >
+          <button
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 border border-white/20 text-white hover:bg-white/20"
+            onClick={() => setLightboxOpen(false)}
+            title="Close"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          {stepIndex > 0 && (
+            <button
+              className="absolute left-4 p-2 rounded-full bg-white/10 border border-white/20 text-white hover:bg-white/20"
+              onClick={(e) => { e.stopPropagation(); setStepIndex(stepIndex - 1); }}
+            >
+              <ChevronLeft className="w-6 h-6" />
+            </button>
+          )}
+          {stepIndex < viewerImages.length - 1 && (
+            <button
+              className="absolute right-4 p-2 rounded-full bg-white/10 border border-white/20 text-white hover:bg-white/20"
+              onClick={(e) => { e.stopPropagation(); setStepIndex(stepIndex + 1); }}
+            >
+              <ChevronRight className="w-6 h-6" />
+            </button>
+          )}
+          <figure className="max-w-[92vw]" onClick={(e) => e.stopPropagation()}>
+            <img
+              src={viewerImages[stepIndex].url}
+              alt={selectedItem?.title ?? "Lineup step"}
+              className="max-h-[86vh] w-auto rounded-2xl border border-white/15 shadow-2xl object-contain"
+            />
+            <figcaption className="text-center text-xs font-bold text-gray-300 mt-3">
+              Step {stepIndex + 1} of {viewerImages.length} · {selectedItem?.title}
+            </figcaption>
+          </figure>
+        </div>
       )}
     </div>
   );

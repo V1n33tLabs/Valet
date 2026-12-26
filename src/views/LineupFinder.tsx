@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Brush, Crosshair, Eraser, Hand, Loader2, MapPin, Minus, Plus, RotateCcw, Search } from "lucide-react";
+import { Brush, ChevronLeft, ChevronRight, Crosshair, Eraser, Hand, Loader2, MapPin, Minus, Plus, RotateCcw, Search, X } from "lucide-react";
 import { mapLineupAbilityName, matchesPrimaryLineupAbility } from "../utils/matchHelpers";
 
 // Paint-to-find lineup finder.
@@ -112,13 +112,39 @@ export function LineupFinder() {
   const [toolMode, setToolMode] = useState<"paint" | "pan">("paint");
   const [view, setView] = useState({ scale: 1, tx: 0, ty: 0 });
   const panStart = useRef<{ x: number; y: number; tx: number; ty: number } | null>(null);
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (e.code === "Space" && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) {
+        e.preventDefault();
+        setSpaceHeld(true);
+      }
+    };
+    const up = (e: KeyboardEvent) => { if (e.code === "Space") setSpaceHeld(false); };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => { window.removeEventListener("keydown", down); window.removeEventListener("keyup", up); };
+  }, []);
   const [results, setResults] = useState<ThrowResult[]>([]);
   const [searchedFor, setSearchedFor] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<ThrowResult | null>(null);
   const [detail, setDetail] = useState<ThrowDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [lightbox, setLightbox] = useState<number | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = boardRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.18 : 1 / 1.18);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     fetch("https://valorant-api.com/v1/maps")
@@ -134,6 +160,17 @@ export function LineupFinder() {
       )
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (lightbox === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightbox(null);
+      if (e.key === "ArrowRight") setLightbox((i) => (i === null ? i : i + 1));
+      if (e.key === "ArrowLeft") setLightbox((i) => (i === null ? i : Math.max(0, i - 1)));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightbox]);
 
   const mapMeta = mapsMeta.find((m) => m.displayName === mapName) ?? null;
   const callouts = useMemo(() => (mapMeta ? calloutsFor(mapMeta) : []), [mapMeta]);
@@ -152,7 +189,8 @@ export function LineupFinder() {
     return [...callouts]
       .map((c) => ({ c, d: Math.hypot(c.xPct - centroid.x, c.yPct - centroid.y) }))
       .sort((a, b) => a.d - b.d)
-      .slice(0, 4);
+      .filter((n, i) => i === 0 || n.d <= 9)
+      .slice(0, 2);
   }, [callouts, centroid]);
 
   const paintAt = (e: React.PointerEvent) => {
@@ -175,8 +213,10 @@ export function LineupFinder() {
       const scale = Math.min(5, Math.max(1, v.scale * factor));
       const cx = clientX - rect.left;
       const cy = clientY - rect.top;
-      const tx = cx - ((cx - v.tx) / v.scale) * scale;
-      const ty = cy - ((cy - v.ty) / v.scale) * scale;
+      const clampT = (val: number, size: number) =>
+        Math.min(80, Math.max(size - size * scale - 80, val));
+      const tx = clampT(cx - ((cx - v.tx) / v.scale) * scale, rect.width);
+      const ty = clampT(cy - ((cy - v.ty) / v.scale) * scale, rect.height);
       return scale === 1 ? { scale: 1, tx: 0, ty: 0 } : { scale, tx, ty };
     });
   };
@@ -219,11 +259,11 @@ export function LineupFinder() {
             end.includes(target.region.toLowerCase())
           )
             matchRank = 1;
-          else if (target.superRegion && end.startsWith(`${target.superRegion.toLowerCase()} `))
-            matchRank = 2;
+          // No same-site fallback: only throws landing on/near the painted
+          // callout. Anything else reads as random.
           return { ...r, matchRank };
         })
-        .filter((r) => r.matchRank < 3)
+        .filter((r) => r.matchRank <= 1)
         .sort((a, b) => a.matchRank - b.matchRank || (b.score ?? 0) - (a.score ?? 0))
         .slice(0, 24);
       setResults(ranked);
@@ -338,11 +378,11 @@ export function LineupFinder() {
               Paint the landing area
             </div>
             <div className="flex gap-1.5">
-              <button className={chip(toolMode === "paint")} onClick={() => setToolMode("paint")} title="Paint">
-                <Brush className="w-3.5 h-3.5" />
+              <button className={chip(toolMode === "paint")} onClick={() => setToolMode("paint")} title="Paint landing area (drag)">
+                <span className="flex items-center gap-1"><Brush className="w-3.5 h-3.5" /> Paint</span>
               </button>
-              <button className={chip(toolMode === "pan")} onClick={() => setToolMode("pan")} title="Pan map (or right-drag / scroll to zoom)">
-                <Hand className="w-3.5 h-3.5" />
+              <button className={chip(toolMode === "pan")} onClick={() => setToolMode("pan")} title="Roam map (drag to move, scroll to zoom)">
+                <span className="flex items-center gap-1"><Hand className="w-3.5 h-3.5" /> Roam</span>
               </button>
               <button className={chip(false)} title="Zoom in" onClick={() => { const r = boardRef.current?.getBoundingClientRect(); if (r) zoomAt(r.left + r.width / 2, r.top + r.height / 2, 1.35); }}>
                 <Plus className="w-3.5 h-3.5" />
@@ -379,11 +419,12 @@ export function LineupFinder() {
 
           <div
             ref={boardRef}
-            className={`relative aspect-square w-full max-w-[640px] mx-auto rounded-xl bg-[#0d0e18] border border-white/[0.07] overflow-hidden touch-none select-none ${toolMode === "pan" ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair"}`}
-            onWheel={(e) => zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.18 : 1 / 1.18)}
+            className={`relative aspect-square w-full max-w-[640px] mx-auto rounded-xl bg-[#0d0e18] border border-white/[0.07] overflow-hidden touch-none select-none ${toolMode === "pan" || spaceHeld ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair"}`}
             onContextMenu={(e) => e.preventDefault()}
+            onDoubleClick={(e) => zoomAt(e.clientX, e.clientY, e.shiftKey ? 1 / 1.6 : 1.6)}
             onPointerDown={(e) => {
-              if (toolMode === "pan" || e.button === 2 || e.button === 1) {
+              (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+              if (toolMode === "pan" || spaceHeld || e.button === 2 || e.button === 1) {
                 panStart.current = { x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty };
                 return;
               }
@@ -393,7 +434,18 @@ export function LineupFinder() {
             onPointerMove={(e) => {
               if (panStart.current) {
                 const ps = panStart.current;
-                setView((v) => ({ ...v, tx: ps.tx + (e.clientX - ps.x), ty: ps.ty + (e.clientY - ps.y) }));
+                setView((v) => {
+                  const rect = boardRef.current?.getBoundingClientRect();
+                  const w = rect?.width ?? 640;
+                  const h = rect?.height ?? 640;
+                  const clamp = (val: number, size: number) =>
+                    Math.min(80, Math.max(size - size * v.scale - 80, val));
+                  return {
+                    ...v,
+                    tx: clamp(ps.tx + (e.clientX - ps.x), w),
+                    ty: clamp(ps.ty + (e.clientY - ps.y), h),
+                  };
+                });
                 return;
               }
               if (painting) paintAt(e);
@@ -402,7 +454,7 @@ export function LineupFinder() {
               setPainting(false);
               panStart.current = null;
             }}
-            onPointerLeave={() => {
+            onPointerCancel={() => {
               setPainting(false);
               panStart.current = null;
             }}
@@ -471,7 +523,7 @@ export function LineupFinder() {
             {paint.length === 0 && (
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                 <span className="px-3 py-1.5 rounded-lg bg-black/65 border border-white/10 text-xs font-bold text-gray-200">
-                  Drag to paint · scroll to zoom · right-drag to pan
+                  Drag = paint · Scroll = zoom · Roam button / hold Space + drag / right-drag = move map · Double-click = zoom in
                 </span>
               </div>
             )}
@@ -564,7 +616,9 @@ export function LineupFinder() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
                     {detailImages.map((src, i) => (
                       <figure key={src} className="rounded-xl overflow-hidden border border-white/[0.08]">
-                        <img src={src} alt={`Step ${i + 1}`} className="w-full aspect-video object-cover" loading="lazy" />
+                        <button className="block w-full cursor-zoom-in" onClick={() => setLightbox(i)} title="Tap to enlarge">
+                          <img src={src} alt={`Step ${i + 1}`} className="w-full aspect-video object-cover" loading="lazy" />
+                        </button>
                         <figcaption className="px-2 py-1 text-[9px] font-bold uppercase tracking-wider text-gray-500 bg-black/40">
                           Step {i + 1}{i === 0 ? " · stand spot" : i === detailImages.length - 1 ? " · landing" : " · aim"}
                         </figcaption>
@@ -577,6 +631,51 @@ export function LineupFinder() {
           )}
         </div>
       </div>
+
+      {lightbox !== null && detailImages[lightbox] && (
+        <div
+          className="fixed inset-0 z-50 bg-black/92 backdrop-blur-sm flex items-center justify-center p-6"
+          onClick={() => setLightbox(null)}
+        >
+          <button
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 border border-white/20 text-white hover:bg-white/20"
+            onClick={() => setLightbox(null)}
+            title="Close (Esc)"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          {lightbox > 0 && (
+            <button
+              className="absolute left-4 p-2 rounded-full bg-white/10 border border-white/20 text-white hover:bg-white/20"
+              onClick={(e) => { e.stopPropagation(); setLightbox(lightbox - 1); }}
+              title="Previous (←)"
+            >
+              <ChevronLeft className="w-6 h-6" />
+            </button>
+          )}
+          {lightbox < detailImages.length - 1 && (
+            <button
+              className="absolute right-4 p-2 rounded-full bg-white/10 border border-white/20 text-white hover:bg-white/20"
+              onClick={(e) => { e.stopPropagation(); setLightbox(lightbox + 1); }}
+              title="Next (→)"
+            >
+              <ChevronRight className="w-6 h-6" />
+            </button>
+          )}
+          <figure className="max-w-[92vw]" onClick={(e) => e.stopPropagation()}>
+            <img
+              src={detailImages[lightbox]}
+              alt={`Step ${lightbox + 1}`}
+              className="max-h-[86vh] w-auto rounded-2xl border border-white/15 shadow-2xl object-contain"
+            />
+            <figcaption className="text-center text-xs font-bold text-gray-300 mt-3">
+              Step {lightbox + 1} of {detailImages.length}
+              {lightbox === 0 ? " · stand spot" : lightbox === detailImages.length - 1 ? " · landing" : " · aim"}
+              {" "}· {selected?.title}
+            </figcaption>
+          </figure>
+        </div>
+      )}
     </div>
   );
 }
