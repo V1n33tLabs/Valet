@@ -933,7 +933,7 @@ export function AiAnalysisView({
                       </div>
 
                       {/* 2-Column Rich Breakdown: Performance Overview & Deep Dive Analysis */}
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
                         {/* Left: Performance Overview */}
                         <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] overflow-hidden">
                           <div className="px-4 py-3 border-b border-white/[0.05] flex items-center justify-between">
@@ -1031,7 +1031,7 @@ export function AiAnalysisView({
                       </div>
 
                       {/* Deep dive: score bars, perf tiles, strengths/leaks, pools */}
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
                         <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4 space-y-3">
                           <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200">
                             Skill Scores
@@ -1122,7 +1122,7 @@ export function AiAnalysisView({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
                         <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4">
                           <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200 mb-3">
                             Agent Pool
@@ -1140,7 +1140,7 @@ export function AiAnalysisView({
                                     style={{ width: `${a.wr}%` }}
                                   />
                                 </div>
-                                <span className="text-[11px] font-mono text-gray-400 w-28 text-right">
+                                <span className="text-[11px] font-mono text-gray-300 w-36 text-right whitespace-nowrap">
                                   {a.wr}% WR • {a.kd} K/D • {a.count}g
                                 </span>
                               </div>
@@ -1163,7 +1163,7 @@ export function AiAnalysisView({
                                       style={{ width: `${wr}%` }}
                                     />
                                   </div>
-                                  <span className="text-[11px] font-mono text-gray-400 w-28 text-right">
+                                  <span className="text-[11px] font-mono text-gray-300 w-36 text-right whitespace-nowrap">
                                     {wr}% WR • {st.wins}W–{st.total - st.wins}L
                                   </span>
                                 </div>
