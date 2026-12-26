@@ -1182,7 +1182,7 @@ export function AiAnalysisView({
                             Side split, economy, habits, swing moments &amp; benchmark radar from your recent matches
                           </span>
                         </div>
-                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
                           <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4">
                             <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200 mb-3">
                               Side Split & Economy
@@ -1348,7 +1348,7 @@ export function AiAnalysisView({
                       )}
 
                       {/* Bottom Row: Shareable Card Preview + Actionable Tips */}
-                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
                         {/* Left: Shareable Card Preview */}
                         <div className="rounded-2xl bg-gradient-to-b from-[#141522] to-[#0a0b12] border border-white/[0.09] shadow-[0_12px_32px_rgba(0,0,0,0.45)] p-4 flex flex-col justify-between gap-3">
                           <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-200">
