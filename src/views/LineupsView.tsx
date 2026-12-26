@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { MapPin, ArrowLeft, ChevronLeft, ChevronRight, Image as ImageIcon, Film } from "lucide-react";
 import { mapLineupAbilityName } from "../utils/matchHelpers";
+import { LineupFinder } from "./LineupFinder";
 
 interface AgentMeta {
   uuid: string;
@@ -161,6 +162,7 @@ export function LineupsView() {
   const [detail, setDetail] = useState<LineupDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
+  const [mode, setMode] = useState<"browse" | "finder">("browse");
   const [showLineups, setShowLineups] = useState<boolean>(
     () => localStorage.getItem("valet_show_lineups") !== "0"
   );
@@ -353,6 +355,28 @@ export function LineupsView() {
         </div>
       </div>
 
+      {/* Browse vs paint-to-find finder */}
+      <div className="flex rounded-xl overflow-hidden border border-white/10 w-fit">
+        {([
+          ["browse", "Browse lineups"],
+          ["finder", "🎨 Paint Finder"],
+        ] as const).map(([m, label]) => (
+          <button
+            key={m}
+            onClick={() => setMode(m)}
+            className={`px-4 py-2 text-xs font-extrabold transition-all ${
+              mode === m ? "bg-[#ff4655] text-white" : "bg-[#0d0e14] text-gray-400 hover:text-white"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {mode === "finder" && showLineups ? (
+        <LineupFinder />
+      ) : (
+      <>
       {/* Filter Panel matching ValoCoach 1.mp4 */}
       {!showLineups ? (
         <div className="rounded-2xl bg-[#0d0e14] border border-white/[0.06] p-8 text-center space-y-2">
@@ -793,6 +817,8 @@ export function LineupsView() {
             )}
           </div>
         </div>
+      )}
+      </>
       )}
       </>
       )}
