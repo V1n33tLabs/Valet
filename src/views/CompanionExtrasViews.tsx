@@ -1175,6 +1175,13 @@ export function AiAnalysisView({
 
                       {/* Round Lab: side/economy/detectors/swings + benchmark radar */}
                       {hasRoundLab && (
+                        <>
+                        <div className="flex items-baseline gap-3 pt-2">
+                          <h3 className="text-base font-black text-white">Round Lab</h3>
+                          <span className="text-[11px] text-gray-500">
+                            Side split, economy, habits, swing moments &amp; benchmark radar from your recent matches
+                          </span>
+                        </div>
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                           <div className="rounded-xl bg-[#090a0f] border border-white/[0.06] p-4">
                             <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-3">
@@ -1337,6 +1344,7 @@ export function AiAnalysisView({
                             </div>
                           </div>
                         </div>
+                        </>
                       )}
 
                       {/* Bottom Row: Shareable Card Preview + Actionable Tips */}
