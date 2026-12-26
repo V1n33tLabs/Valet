@@ -430,7 +430,7 @@ export function DashboardView({
                 {storeData.featuredBundle && (
                   <button
                     onClick={() => onNavigate("shop")}
-                    className="w-full text-left relative rounded-xl overflow-hidden border border-white/[0.08] bg-[#090a0f] min-h-[84px] flex flex-col justify-between p-2.5 group"
+                    className="w-full flex-1 min-h-[96px] text-left relative rounded-xl overflow-hidden border border-white/[0.08] bg-[#090a0f] flex flex-col justify-between p-2.5 group"
                   >
                     {bundleMeta?.icon && (
                       <img
@@ -483,7 +483,7 @@ export function DashboardView({
                   </button>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="flex-1 min-h-0 grid grid-cols-1 sm:grid-cols-2 sm:grid-rows-2 gap-2">
                 {storeData.dailyOffers.map((offer) => {
                   const meta = resolvedSkins[offer.uuid];
                   return (
@@ -496,9 +496,9 @@ export function DashboardView({
                           cost: offer.cost,
                         })
                       }
-                      className="text-left rounded-xl bg-[#090a0f] hover:bg-[#12131c] border border-white/[0.06] hover:border-white/20 p-2 flex flex-col justify-between gap-1 transition-all"
+                      className="h-full min-h-[76px] text-left rounded-xl bg-[#090a0f] hover:bg-[#12131c] border border-white/[0.06] hover:border-white/20 p-2.5 flex flex-col gap-1 transition-all"
                     >
-                      <div className="h-11 flex items-center justify-center">
+                      <div className="flex-1 min-h-0 w-full flex items-center justify-center">
                         {meta?.iconUrl && (
                           <img
                             src={meta.iconUrl}
