@@ -141,9 +141,6 @@ export function Sidebar({
         <span className="text-base font-black tracking-wider uppercase text-gradient-riot">
           VALET
         </span>
-        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[#ff4655]/15 text-[#ff8a94] border border-[#ff4655]/30 uppercase tracking-wider">
-          for Riot
-        </span>
       </div>
 
       {/* Navigation Sections — evenly spaced across full height */}
