@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Brush, Crosshair, Eraser, Hand, Loader2, MapPin, Minus, Plus, RotateCcw, Search } from "lucide-react";
-import { mapLineupAbilityName } from "../utils/matchHelpers";
+import { mapLineupAbilityName, matchesPrimaryLineupAbility } from "../utils/matchHelpers";
 
 // Paint-to-find lineup finder.
 // Paint where utility should land on the minimap; we match the painted
@@ -207,6 +207,7 @@ export function LineupFinder() {
       const res = { results: pages.flatMap((pg) => pg.results ?? []) };
       const nearNames = nearestCallouts.map((n) => n.c);
       const ranked: ThrowResult[] = (res.results ?? [])
+        .filter((r) => matchesPrimaryLineupAbility(r.abilities, apiAbilities))
         .map((r) => {
           const end = (r.end ?? "").toLowerCase();
           let matchRank = 3;

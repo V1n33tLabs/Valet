@@ -29,6 +29,7 @@ import type {
 } from "../types/account";
 import {
   mapLineupAbilityName,
+  matchesPrimaryLineupAbility,
   resolveAgent,
   resolveMapAsset,
   resolveMapName,
@@ -412,13 +413,20 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
       side: apiSide,
       abilities,
       startResults: 0,
-      numResults: 15,
+      numResults: lineupType === "lineup" ? 50 : 15,
     })
       .then((res) => {
         if (cancelled) return;
-        const rows = (res.results ?? []).map((r) => ({ ...r, type: (r.type ?? lineupType) as "lineup" | "setup" }));
+        const mapped = (res.results ?? []).map((r) => ({ ...r, type: (r.type ?? lineupType) as "lineup" | "setup" }));
+        const filtered =
+          lineupType === "lineup"
+            ? mapped.filter((r) => matchesPrimaryLineupAbility(r.abilities, abilities))
+            : mapped;
+        const rows = filtered.slice(0, 15);
         setLiveLineups(rows);
-        setLiveLineupsTotal(res.num_results ?? rows.length);
+        setLiveLineupsTotal(
+          lineupType === "lineup" ? filtered.length : (res.num_results ?? rows.length)
+        );
       })
       .catch(() => {
         if (!cancelled) {

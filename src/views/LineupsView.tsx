@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { MapPin, ArrowLeft, ChevronLeft, ChevronRight, Image as ImageIcon, Film } from "lucide-react";
-import { mapLineupAbilityName } from "../utils/matchHelpers";
+import { mapLineupAbilityName, matchesPrimaryLineupAbility } from "../utils/matchHelpers";
 import { LineupFinder } from "./LineupFinder";
 
 interface AgentMeta {
@@ -229,12 +229,20 @@ export function LineupsView() {
     })
       .then((res) => {
         if (cancelled) return;
-        const list = (res.results ?? []).map((r) => ({
+        const mapped = (res.results ?? []).map((r) => ({
           ...r,
           type: (r.type ?? apiType) as "lineup" | "setup",
         }));
+        const list =
+          apiType === "lineup" && apiAbilities.length > 0
+            ? mapped.filter((r) => matchesPrimaryLineupAbility(r.abilities, apiAbilities))
+            : mapped;
         setResults(list);
-        setTotalResults(res.num_results ?? list.length);
+        setTotalResults(
+          apiType === "lineup" && apiAbilities.length > 0
+            ? list.length
+            : (res.num_results ?? list.length)
+        );
       })
       .catch(() => {
         if (!cancelled) {

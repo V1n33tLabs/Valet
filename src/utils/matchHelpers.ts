@@ -12,6 +12,24 @@ export function mapLineupAbilityName(name: string): string {
   return clean.replace(/\s*\/\s*/g, "_").replace(/'/g, "");
 }
 
+/**
+ * lineupsvalorant.com cross-tags shared-trajectory projectiles in a colon-separated
+ * `abilities` string (e.g. `"Snake Bite:Slow Orb"` for a Viper molly that happens
+ * to share a throw arc with Sage's Slow Orb). The first entry is the lineup's
+ * actual primary ability; keep only rows whose primary ability belongs to the
+ * requested set. Non-string / empty values (such as setups) pass through.
+ */
+export function matchesPrimaryLineupAbility(
+  rawAbilities: unknown,
+  allowedAbilities: string[]
+): boolean {
+  if (allowedAbilities.length === 0) return true;
+  if (typeof rawAbilities !== "string" || !rawAbilities.trim()) return true;
+  const primary = rawAbilities.split(":")[0].trim().toLowerCase();
+  if (!primary) return true;
+  return allowedAbilities.some((a) => a.trim().toLowerCase() === primary);
+}
+
 export function formatQueueName(queueId?: string | null): string {
   const q = (queueId || "").trim().toLowerCase();
   const MAP: Record<string, string> = {
