@@ -8,6 +8,8 @@ import {
   Undo2,
   Plus,
   ChevronLeft,
+  Circle,
+  Diamond,
 } from "lucide-react";
 
 interface MapMeta {
@@ -29,6 +31,15 @@ interface PlacedAgent {
   icon: string;
   xPct: number;
   yPct: number;
+  team?: "us" | "them";
+}
+
+interface BoardMarker {
+  id: string;
+  kind: "smoke" | "ping";
+  xPct: number;
+  yPct: number;
+  team: "us" | "them";
 }
 
 interface DrawStroke {
@@ -41,13 +52,16 @@ export function StrategiesView() {
   const [maps, setMaps] = useState<MapMeta[]>([]);
   const [agents, setAgents] = useState<AgentMeta[]>([]);
   const [activeMap, setActiveMap] = useState<MapMeta | null>(null);
-  const [tool, setTool] = useState<"pen" | "line" | "arrow" | "agent">("pen");
+  const [tool, setTool] = useState<"pen" | "line" | "arrow" | "agent" | "smoke" | "ping">("pen");
   const [color, setColor] = useState("#ff4655");
   const [strokes, setStrokes] = useState<DrawStroke[]>([]);
   const [currentStroke, setCurrentStroke] = useState<DrawStroke | null>(null);
   const [placedAgents, setPlacedAgents] = useState<PlacedAgent[]>([]);
   const [selectedAgent, setSelectedAgent] = useState<AgentMeta | null>(null);
   const [side, setSide] = useState<"Attack" | "Defense">("Attack");
+  const [team, setTeam] = useState<"us" | "them">("us");
+  const [markers, setMarkers] = useState<BoardMarker[]>([]);
+  const loadedMapRef = useRef<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -115,6 +129,32 @@ export function StrategiesView() {
       }
     }
   }, [strokes, currentStroke, activeMap]);
+
+  // Boards persist per map (merged from the standalone Tactical Board).
+  useEffect(() => {
+    if (!activeMap) return;
+    loadedMapRef.current = null;
+    try {
+      const raw = localStorage.getItem(`valet-strategy-board-${activeMap.uuid}`);
+      const saved = raw ? JSON.parse(raw) : null;
+      setStrokes(saved?.strokes ?? []);
+      setPlacedAgents(saved?.placedAgents ?? []);
+      setMarkers(saved?.markers ?? []);
+    } catch {
+      setStrokes([]);
+      setPlacedAgents([]);
+      setMarkers([]);
+    }
+    loadedMapRef.current = activeMap.uuid;
+  }, [activeMap]);
+
+  useEffect(() => {
+    if (!activeMap || loadedMapRef.current !== activeMap.uuid) return;
+    localStorage.setItem(
+      `valet-strategy-board-${activeMap.uuid}`,
+      JSON.stringify({ strokes, placedAgents, markers })
+    );
+  }, [strokes, placedAgents, markers, activeMap]);
 
   const getCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -229,6 +269,7 @@ export function StrategiesView() {
               onClick={() => {
                 setStrokes([]);
                 setPlacedAgents([]);
+                setMarkers([]);
               }}
               className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#0d0e14] border border-white/10 text-xs font-semibold text-gray-300 hover:text-white"
             >
@@ -263,6 +304,20 @@ export function StrategiesView() {
                       icon: selectedAgent.displayIcon,
                       xPct: pt.xPct,
                       yPct: pt.yPct,
+                      team,
+                    },
+                  ]);
+                  return;
+                }
+                if (tool === "smoke" || tool === "ping") {
+                  setMarkers((prev) => [
+                    ...prev,
+                    {
+                      id: `${Date.now()}-${Math.random()}`,
+                      kind: tool,
+                      xPct: pt.xPct,
+                      yPct: pt.yPct,
+                      team,
                     },
                   ]);
                   return;
@@ -287,6 +342,31 @@ export function StrategiesView() {
               className="absolute inset-0 w-full h-full cursor-crosshair"
             />
 
+            {markers.map((mk) => (
+              <button
+                key={mk.id}
+                onClick={() => setMarkers((prev) => prev.filter((m) => m.id !== mk.id))}
+                title={`${mk.kind === "smoke" ? "Smoke" : "Ping"} (click to remove)`}
+                style={{ left: `${mk.xPct}%`, top: `${mk.yPct}%` }}
+                className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center hover:scale-110 transition-transform"
+              >
+                {mk.kind === "smoke" ? (
+                  <span
+                    className={`block w-12 h-12 rounded-full border-2 border-dashed ${
+                      mk.team === "us"
+                        ? "bg-emerald-400/25 border-emerald-300"
+                        : "bg-[#ff4655]/25 border-[#ff7885]"
+                    }`}
+                  />
+                ) : (
+                  <span className="block w-3.5 h-3.5 rotate-45 bg-amber-300 border border-black/50" />
+                )}
+                <span className="text-[9px] font-black text-white bg-black/60 rounded px-1 mt-0.5">
+                  {mk.kind === "smoke" ? "Smoke" : "Ping"}
+                </span>
+              </button>
+            ))}
+
             {placedAgents.map((pa) => (
               <button
                 key={pa.id}
@@ -295,7 +375,7 @@ export function StrategiesView() {
                 }
                 title={`${pa.name} (click to remove)`}
                 style={{ left: `${pa.xPct}%`, top: `${pa.yPct}%` }}
-                className="absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full border-2 border-[#ff4655] bg-[#090a0f] overflow-hidden shadow-lg hover:scale-110 transition-transform"
+                className={`absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full border-2 bg-[#090a0f] overflow-hidden shadow-lg hover:scale-110 transition-transform ${pa.team === "them" ? "border-[#ff4655]" : "border-emerald-400"}`}
               >
                 <img src={pa.icon} alt={pa.name} className="w-full h-full object-cover" />
               </button>
@@ -316,6 +396,8 @@ export function StrategiesView() {
                 { id: "pen", label: "Draw", icon: Pencil },
                 { id: "line", label: "Line", icon: Minus },
                 { id: "arrow", label: "Arrow", icon: ArrowUpRight },
+                { id: "smoke", label: "Smoke", icon: Circle },
+                { id: "ping", label: "Ping", icon: Diamond },
               ] as const
             ).map((t) => {
               const Icon = t.icon;
@@ -334,6 +416,24 @@ export function StrategiesView() {
                 </button>
               );
             })}
+          </div>
+
+          <div className="flex rounded-lg overflow-hidden border border-white/10 mt-3">
+            {(["us", "them"] as const).map((t) => (
+              <button
+                key={t}
+                onClick={() => setTeam(t)}
+                className={`flex-1 py-1.5 text-[11px] font-bold ${
+                  team === t
+                    ? t === "us"
+                      ? "bg-emerald-500/80 text-white"
+                      : "bg-[#ff4655] text-white"
+                    : "bg-[#090a0f] text-gray-400"
+                }`}
+              >
+                {t === "us" ? "Us" : "Them"}
+              </button>
+            ))}
           </div>
 
           <div className="flex items-center gap-2 mt-3">
