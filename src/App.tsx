@@ -11,6 +11,7 @@ import { LoadoutView } from "./views/LoadoutView";
 import { ShopView } from "./views/ShopView";
 import { StrategiesView } from "./views/StrategiesView";
 import { LineupsView } from "./views/LineupsView";
+import { DeathReviewView } from "./views/DeathReviewView";
 import { FriendsView } from "./views/FriendsView";
 import {
   AiAnalysisView,
@@ -412,6 +413,7 @@ export function App() {
     friends: "FRIENDS",
     live: "LIVE MATCH",
     "ai-analysis": "AI MATCH ANALYSIS",
+    "death-review": "DEATH REVIEW",
     progression: "PROGRESSION",
     loadout: "LOADOUT",
     "player-search": "PLAYER SEARCH",
@@ -558,6 +560,10 @@ export function App() {
 
               {view === "ai-analysis" && (
                 <AiAnalysisView accounts={accounts} activeAccount={activeAccount} onCheckMmr={() => setView("mmr")} />
+              )}
+
+              {view === "death-review" && (
+                <DeathReviewView accounts={accounts} activeAccount={activeAccount} />
               )}
 
               {view === "progression" && (

@@ -4,6 +4,7 @@ import {
   Users,
   Radio,
   Sparkles,
+  Skull,
   TrendingUp,
   Briefcase,
   Search,
@@ -27,6 +28,7 @@ export type AppView =
   | "friends"
   | "live"
   | "ai-analysis"
+  | "death-review"
   | "progression"
   | "loadout"
   | "player-search"
@@ -79,6 +81,7 @@ export function Sidebar({
         { id: "friends", label: "Friends", icon: Users },
         { id: "live", label: "Live Match", icon: Radio },
         { id: "ai-analysis", label: "AI Overview", icon: Sparkles },
+        { id: "death-review", label: "Death Review", icon: Skull, badge: "Trial" },
       ],
     },
     {
