@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Brush, Crosshair, Eraser, Loader2, MapPin, Search } from "lucide-react";
+import { Brush, Crosshair, Eraser, Hand, Loader2, MapPin, Minus, Plus, RotateCcw, Search } from "lucide-react";
 import { mapLineupAbilityName } from "../utils/matchHelpers";
 
 // Paint-to-find lineup finder.
@@ -109,6 +109,9 @@ export function LineupFinder() {
   const [side, setSide] = useState<0 | 1 | 2>(0);
   const [paint, setPaint] = useState<{ x: number; y: number }[]>([]);
   const [painting, setPainting] = useState(false);
+  const [toolMode, setToolMode] = useState<"paint" | "pan">("paint");
+  const [view, setView] = useState({ scale: 1, tx: 0, ty: 0 });
+  const panStart = useRef<{ x: number; y: number; tx: number; ty: number } | null>(null);
   const [results, setResults] = useState<ThrowResult[]>([]);
   const [searchedFor, setSearchedFor] = useState<string>("");
   const [loading, setLoading] = useState(false);
@@ -155,9 +158,27 @@ export function LineupFinder() {
   const paintAt = (e: React.PointerEvent) => {
     const rect = boardRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const x = ((e.clientX - rect.left) / rect.width) * 100;
-    const y = ((e.clientY - rect.top) / rect.height) * 100;
-    setPaint((prev) => [...prev.slice(-400), { x, y }]);
+    const x = (((e.clientX - rect.left - view.tx) / view.scale) / rect.width) * 100;
+    const y = (((e.clientY - rect.top - view.ty) / view.scale) / rect.height) * 100;
+    if (x < 0 || x > 100 || y < 0 || y > 100) return;
+    setPaint((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && Math.hypot(last.x - x, last.y - y) < 0.5) return prev;
+      return [...prev.slice(-600), { x, y }];
+    });
+  };
+
+  const zoomAt = (clientX: number, clientY: number, factor: number) => {
+    const rect = boardRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setView((v) => {
+      const scale = Math.min(5, Math.max(1, v.scale * factor));
+      const cx = clientX - rect.left;
+      const cy = clientY - rect.top;
+      const tx = cx - ((cx - v.tx) / v.scale) * scale;
+      const ty = cy - ((cy - v.ty) / v.scale) * scale;
+      return scale === 1 ? { scale: 1, tx: 0, ty: 0 } : { scale, tx, ty };
+    });
   };
 
   const search = async () => {
@@ -171,25 +192,34 @@ export function LineupFinder() {
       ? [mapLineupAbilityName(abilityName)]
       : abilities.map((ab) => mapLineupAbilityName(ab.displayName));
     try {
-      const res = await invoke<{ results?: Omit<ThrowResult, "matchRank">[] }>(
-        "fetch_lineups_results",
-        {
-          map: mapName,
-          resultType: "lineup",
-          side,
-          abilities: apiAbilities,
-          startResults: 0,
-          numResults: 100,
-        }
+      const pages = await Promise.all(
+        [0, 100].map((startResults) =>
+          invoke<{ results?: Omit<ThrowResult, "matchRank">[] }>("fetch_lineups_results", {
+            map: mapName,
+            resultType: "lineup",
+            side,
+            abilities: apiAbilities,
+            startResults,
+            numResults: 100,
+          }).catch(() => ({ results: [] }))
+        )
       );
+      const res = { results: pages.flatMap((pg) => pg.results ?? []) };
       const nearNames = nearestCallouts.map((n) => n.c);
       const ranked: ThrowResult[] = (res.results ?? [])
         .map((r) => {
           const end = (r.end ?? "").toLowerCase();
           let matchRank = 3;
-          if (nearNames.some((c) => c.name.toLowerCase() === end)) matchRank = 0;
-          else if (nearNames.some((c) => end.includes(c.region.toLowerCase()))) matchRank = 1;
-          else if (target.superRegion && end.startsWith(target.superRegion.toLowerCase())) matchRank = 2;
+          if (end === target.name.toLowerCase()) matchRank = 0;
+          else if (nearNames.some((c) => c.name.toLowerCase() === end)) matchRank = 1;
+          else if (
+            target.superRegion &&
+            end.startsWith(`${target.superRegion.toLowerCase()} `) &&
+            end.includes(target.region.toLowerCase())
+          )
+            matchRank = 1;
+          else if (target.superRegion && end.startsWith(`${target.superRegion.toLowerCase()} `))
+            matchRank = 2;
           return { ...r, matchRank };
         })
         .filter((r) => r.matchRank < 3)
@@ -307,6 +337,21 @@ export function LineupFinder() {
               Paint the landing area
             </div>
             <div className="flex gap-1.5">
+              <button className={chip(toolMode === "paint")} onClick={() => setToolMode("paint")} title="Paint">
+                <Brush className="w-3.5 h-3.5" />
+              </button>
+              <button className={chip(toolMode === "pan")} onClick={() => setToolMode("pan")} title="Pan map (or right-drag / scroll to zoom)">
+                <Hand className="w-3.5 h-3.5" />
+              </button>
+              <button className={chip(false)} title="Zoom in" onClick={() => { const r = boardRef.current?.getBoundingClientRect(); if (r) zoomAt(r.left + r.width / 2, r.top + r.height / 2, 1.35); }}>
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button className={chip(false)} title="Zoom out" onClick={() => { const r = boardRef.current?.getBoundingClientRect(); if (r) zoomAt(r.left + r.width / 2, r.top + r.height / 2, 1 / 1.35); }}>
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button className={chip(false)} title="Reset view" onClick={() => setView({ scale: 1, tx: 0, ty: 0 })}>
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
               <button
                 className={chip(false)}
                 onClick={() => {
@@ -333,15 +378,38 @@ export function LineupFinder() {
 
           <div
             ref={boardRef}
-            className="relative aspect-square w-full max-w-[640px] mx-auto rounded-xl bg-[#0d0e18] border border-white/[0.07] overflow-hidden cursor-crosshair touch-none select-none"
+            className={`relative aspect-square w-full max-w-[640px] mx-auto rounded-xl bg-[#0d0e18] border border-white/[0.07] overflow-hidden touch-none select-none ${toolMode === "pan" ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair"}`}
+            onWheel={(e) => zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.18 : 1 / 1.18)}
+            onContextMenu={(e) => e.preventDefault()}
             onPointerDown={(e) => {
+              if (toolMode === "pan" || e.button === 2 || e.button === 1) {
+                panStart.current = { x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty };
+                return;
+              }
               setPainting(true);
               paintAt(e);
             }}
-            onPointerMove={(e) => painting && paintAt(e)}
-            onPointerUp={() => setPainting(false)}
-            onPointerLeave={() => setPainting(false)}
+            onPointerMove={(e) => {
+              if (panStart.current) {
+                const ps = panStart.current;
+                setView((v) => ({ ...v, tx: ps.tx + (e.clientX - ps.x), ty: ps.ty + (e.clientY - ps.y) }));
+                return;
+              }
+              if (painting) paintAt(e);
+            }}
+            onPointerUp={() => {
+              setPainting(false);
+              panStart.current = null;
+            }}
+            onPointerLeave={() => {
+              setPainting(false);
+              panStart.current = null;
+            }}
           >
+            <div
+              className="absolute inset-0"
+              style={{ transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`, transformOrigin: "0 0" }}
+            >
             {mapMeta?.displayIcon && (
               <img
                 src={mapMeta.displayIcon}
@@ -351,9 +419,19 @@ export function LineupFinder() {
               />
             )}
             <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
-              {paint.map((p, i) => (
-                <circle key={i} cx={p.x} cy={p.y} r={2.6} fill="rgba(255,70,85,0.35)" />
-              ))}
+              {paint.length > 1 && (
+                <polyline
+                  points={paint.map((p) => `${p.x},${p.y}`).join(" ")}
+                  fill="none"
+                  stroke="rgba(255,70,85,0.45)"
+                  strokeWidth={5}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+              {paint.length === 1 && (
+                <circle cx={paint[0].x} cy={paint[0].y} r={2.6} fill="rgba(255,70,85,0.45)" />
+              )}
               {selected && standCallout && landPoint && (
                 <>
                   <line
@@ -379,6 +457,7 @@ export function LineupFinder() {
                 {c.name}
               </span>
             ))}
+            </div>
             {centroid && nearestCallouts[0] && (
               <div className="absolute left-2 bottom-2 px-2 py-1 rounded-md bg-black/70 border border-white/10 text-[10px] font-bold text-white flex items-center gap-1">
                 <Crosshair className="w-3 h-3 text-[#ff4655]" />
@@ -391,7 +470,7 @@ export function LineupFinder() {
             {paint.length === 0 && (
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                 <span className="px-3 py-1.5 rounded-lg bg-black/65 border border-white/10 text-xs font-bold text-gray-200">
-                  Drag to paint where the utility should land
+                  Drag to paint · scroll to zoom · right-drag to pan
                 </span>
               </div>
             )}
@@ -435,7 +514,7 @@ export function LineupFinder() {
                       <span className={`shrink-0 text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
                         t.matchRank === 0 ? "bg-emerald-500/15 text-emerald-300" : t.matchRank === 1 ? "bg-amber-500/15 text-amber-300" : "bg-white/[0.07] text-gray-400"
                       }`}>
-                        {t.matchRank === 0 ? "Exact spot" : t.matchRank === 1 ? "Same area" : "Nearby"}
+                        {t.matchRank === 0 ? "Exact spot" : t.matchRank === 1 ? "Same area" : "Same site"}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1.5 text-[10px] text-gray-400 font-semibold">
