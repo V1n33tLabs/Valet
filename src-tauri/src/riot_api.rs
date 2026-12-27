@@ -2826,7 +2826,14 @@ pub async fn fetch_live_match(
         }
     }
 
-    // (b) Recent-match co-party detection for remaining players (especially Enemy Team)
+    // (b) Recent-match co-party detection for remaining players (especially
+    // Enemy Team). Riot does not expose live party IDs for other players, so
+    // infer from recent matches: same partyId in a recent match, or repeated
+    // same-team co-play. Probe EVERY ungrouped player (the old first-4 probe
+    // mostly hit allies, so enemy stacks never showed) in parallel, checking
+    // each player's last 3 matches (a stack's latest game is not always the
+    // one they queued together). Results cached per roster for 90s so the
+    // 5s live poll does not re-probe.
     static LIVE_RECENT_PARTY_CACHE: std::sync::OnceLock<
         tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, std::collections::HashMap<String, String>)>>,
     > = std::sync::OnceLock::new();
@@ -2838,110 +2845,205 @@ pub async fn fetch_live_match(
         .filter(|p| p.party_id.is_none())
         .map(|p| p.puuid.clone())
         .collect();
-    // Skip during pregame: probing recent match history/details sequentially
-    // delays the whole roster response, which is exactly when speed matters
-    // (enemy team appearing as core-game provisions). Party bars for enemies
-    // fill in once the match is in-game.
+    // Skip during pregame: probing delays the roster response exactly when
+    // speed matters. Party bars fill in once the match is in-game.
     if phase != "pregame" && ungrouped_puuids.len() >= 2 {
-        let mut co_party_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let ungrouped_set: std::collections::HashSet<String> = ungrouped_puuids.iter().cloned().collect();
-        // Probe up to 4 ungrouped players' latest match to catch duos/trios on enemy team
-        let mut checked_matches: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for probe_puuid in ungrouped_puuids.iter().take(4) {
-            if co_party_map.contains_key(probe_puuid) {
-                continue;
-            }
-            if let Ok(mh_resp) = client
-                .get(format!(
-                    "{}/match-history/v1/history/{}?startIndex=0&endIndex=1",
-                    pd_base, probe_puuid
-                ))
-                .headers(headers.clone())
-                .timeout(std::time::Duration::from_secs(3))
-                .send()
-                .await
-            {
-                if let Ok(mh_json) = mh_resp.json::<Value>().await {
-                    if let Some(last_mid) = mh_json["History"]
-                        .as_array()
-                        .and_then(|a| a.first())
-                        .and_then(|x| x["MatchID"].as_str())
+        let mut roster_key_parts = ungrouped_puuids.clone();
+        roster_key_parts.sort();
+        let roster_key = format!("roster:{}", roster_key_parts.join(","));
+        let cached_roster = {
+            let guard = party_cache.lock().await;
+            guard.get(&roster_key).and_then(|(ts, m)| {
+                if ts.elapsed().as_secs() < 90 {
+                    Some(m.clone())
+                } else {
+                    None
+                }
+            })
+        };
+        let co_party_map = if let Some(m) = cached_roster {
+            m
+        } else {
+            // Fetch last-3 match IDs for every ungrouped player in parallel.
+            let mut hist_handles = Vec::new();
+            for probe in &ungrouped_puuids {
+                let client = client.clone();
+                let headers = headers.clone();
+                let pd_base = pd_base.clone();
+                let probe = probe.clone();
+                hist_handles.push(tokio::spawn(async move {
+                    let mut ids = Vec::new();
+                    if let Ok(resp) = client
+                        .get(format!(
+                            "{}/match-history/v1/history/{}?startIndex=0&endIndex=3",
+                            pd_base, probe
+                        ))
+                        .headers(headers)
+                        .timeout(std::time::Duration::from_secs(3))
+                        .send()
+                        .await
                     {
-                        if !checked_matches.insert(last_mid.to_string()) {
-                            continue;
-                        }
-                        let cached_map = {
-                            let guard = party_cache.lock().await;
-                            guard.get(last_mid).and_then(|(ts, m)| {
-                                if ts.elapsed().as_secs() < 180 {
-                                    Some(m.clone())
-                                } else {
-                                    None
+                        if let Ok(j) = resp.json::<Value>().await {
+                            if let Some(hist) = j["History"].as_array() {
+                                for x in hist {
+                                    if let Some(mid) = x["MatchID"].as_str() {
+                                        ids.push(mid.to_string());
+                                    }
                                 }
-                            })
-                        };
-                        let match_parties = if let Some(m) = cached_map {
-                            m
+                            }
+                        }
+                    }
+                    ids
+                }));
+            }
+            let mut match_ids: Vec<String> = Vec::new();
+            for h in hist_handles {
+                if let Ok(ids) = h.await {
+                    for id in ids {
+                        if !match_ids.contains(&id) {
+                            match_ids.push(id);
+                        }
+                    }
+                }
+            }
+            // Fetch party maps for those matches in parallel (cached per match).
+            let mut detail_handles = Vec::new();
+            for mid in match_ids {
+                let cached = {
+                    let guard = party_cache.lock().await;
+                    guard.get(&mid).and_then(|(ts, m)| {
+                        if ts.elapsed().as_secs() < 600 {
+                            Some(m.clone())
                         } else {
-                            let mut m = std::collections::HashMap::new();
-                            if let Ok(md_resp) = client
-                                .get(format!("{}/match-details/v1/matches/{}", pd_base, last_mid))
-                                .headers(headers.clone())
-                                .timeout(std::time::Duration::from_secs(4))
-                                .send()
-                                .await
-                            {
-                                if let Ok(md_json) = md_resp.json::<Value>().await {
-                                    let q_prev = md_json["matchInfo"]["queueID"].as_str().unwrap_or("");
-                                    let is_custom = md_json["matchInfo"]["provisioningFlowID"].as_str() == Some("CustomGame");
-                                    if q_prev != "deathmatch" && !is_custom {
-                                        if let Some(mplayers) = md_json["players"].as_array() {
-                                            for mp in mplayers {
-                                                if let (Some(sub), Some(pid)) = (
-                                                    mp["subject"].as_str(),
-                                                    mp["partyId"].as_str(),
-                                                ) {
-                                                    if !pid.is_empty() {
-                                                        m.insert(sub.to_string(), pid.to_string());
-                                                    }
-                                                }
+                            None
+                        }
+                    })
+                };
+                if let Some(m) = cached {
+                    detail_handles.push(tokio::spawn(async move { m }));
+                    continue;
+                }
+                let client = client.clone();
+                let headers = headers.clone();
+                let pd_base = pd_base.clone();
+                detail_handles.push(tokio::spawn(async move {
+                    // subject -> "partyId|teamId"
+                    let mut m = std::collections::HashMap::new();
+                    if let Ok(resp) = client
+                        .get(format!("{}/match-details/v1/matches/{}", pd_base, mid))
+                        .headers(headers)
+                        .timeout(std::time::Duration::from_secs(4))
+                        .send()
+                        .await
+                    {
+                        if let Ok(j) = resp.json::<Value>().await {
+                            let q_prev = j["matchInfo"]["queueID"].as_str().unwrap_or("");
+                            let is_custom =
+                                j["matchInfo"]["provisioningFlowID"].as_str() == Some("CustomGame");
+                            if q_prev != "deathmatch" && !is_custom {
+                                if let Some(mplayers) = j["players"].as_array() {
+                                    for mp in mplayers {
+                                        if let (Some(sub), Some(pid)) = (
+                                            mp["subject"].as_str(),
+                                            mp["partyId"].as_str(),
+                                        ) {
+                                            if !pid.is_empty() {
+                                                let tid = mp["teamId"].as_str().unwrap_or("");
+                                                m.insert(
+                                                    sub.to_string(),
+                                                    format!("{}|{}", pid, tid),
+                                                );
                                             }
                                         }
                                     }
                                 }
                             }
-                            let mut guard = party_cache.lock().await;
-                            guard.insert(last_mid.to_string(), (std::time::Instant::now(), m.clone()));
-                            m
-                        };
-
-                        // Count how many current ungrouped players on the SAME team share a partyId in that recent match
-                        let team_by_puuid: std::collections::HashMap<&str, &str> = players
-                            .iter()
-                            .map(|p| (p.puuid.as_str(), p.team_id.as_str()))
-                            .collect();
-                        let mut counts: std::collections::HashMap<(String, String), Vec<String>> = std::collections::HashMap::new();
-                        for (sub, pid) in &match_parties {
-                            if ungrouped_set.contains(sub) {
-                                if let Some(&tid) = team_by_puuid.get(sub.as_str()) {
-                                    counts
-                                        .entry((tid.to_string(), pid.clone()))
-                                        .or_default()
-                                        .push(sub.clone());
-                                }
-                            }
                         }
-                        for ((_tid, pid), members) in counts {
-                            if members.len() >= 2 {
-                                for sub in members {
-                                    co_party_map.insert(sub, format!("recent-{}", pid));
-                                }
-                            }
+                    }
+                    m
+                }));
+            }
+            let mut match_party_maps: Vec<std::collections::HashMap<String, String>> = Vec::new();
+            for h in detail_handles {
+                if let Ok(m) = h.await {
+                    if !m.is_empty() {
+                        match_party_maps.push(m);
+                    }
+                }
+            }
+
+            let ungrouped_set: std::collections::HashSet<String> =
+                ungrouped_puuids.iter().cloned().collect();
+            let team_by_puuid: std::collections::HashMap<&str, &str> = players
+                .iter()
+                .map(|p| (p.puuid.as_str(), p.team_id.as_str()))
+                .collect();
+            let mut co_party_map: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            // Same partyId in any checked recent match (same current team).
+            for match_parties in &match_party_maps {
+                let mut counts: std::collections::HashMap<(String, String), Vec<String>> =
+                    std::collections::HashMap::new();
+                for (sub, pid_team) in match_parties {
+                    if ungrouped_set.contains(sub) {
+                        if let Some(&tid) = team_by_puuid.get(sub.as_str()) {
+                            let pid = pid_team.split('|').next().unwrap_or("");
+                            counts
+                                .entry((tid.to_string(), pid.to_string()))
+                                .or_default()
+                                .push(sub.clone());
+                        }
+                    }
+                }
+                for ((_tid, pid), members) in counts {
+                    if members.len() >= 2 {
+                        for sub in members {
+                            co_party_map
+                                .entry(sub)
+                                .or_insert_with(|| format!("recent-{}", pid));
                         }
                     }
                 }
             }
-        }
+            // Repeated same-team co-play (>=2 checked matches together) for
+            // anyone still ungrouped — catches stacks whose partyId rotated.
+            let mut pair_counts: std::collections::HashMap<(String, String), u32> =
+                std::collections::HashMap::new();
+            for match_parties in &match_party_maps {
+                let present: Vec<&String> = match_parties
+                    .keys()
+                    .filter(|s| ungrouped_set.contains(*s))
+                    .collect();
+                for i in 0..present.len() {
+                    for j in (i + 1)..present.len() {
+                        let (a, b) = (present[i], present[j]);
+                        // Same team now and same team in that match.
+                        let same_now = team_by_puuid.get(a.as_str())
+                            == team_by_puuid.get(b.as_str());
+                        let team_a = match_parties[a].split('|').nth(1).unwrap_or("");
+                        let team_b = match_parties[b].split('|').nth(1).unwrap_or("");
+                        if same_now && !team_a.is_empty() && team_a == team_b {
+                            let key = if a < b {
+                                (a.clone(), b.clone())
+                            } else {
+                                (b.clone(), a.clone())
+                            };
+                            *pair_counts.entry(key).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+            for ((a, b), n) in pair_counts {
+                if n >= 2 {
+                    let gid = format!("coplay-{}-{}", &a[..8.min(a.len())], &b[..8.min(b.len())]);
+                    co_party_map.entry(a).or_insert_with(|| gid.clone());
+                    co_party_map.entry(b).or_insert(gid);
+                }
+            }
+            let mut guard = party_cache.lock().await;
+            guard.insert(roster_key, (std::time::Instant::now(), co_party_map.clone()));
+            co_party_map
+        };
         for p in &mut players {
             if p.party_id.is_none() {
                 if let Some(pid) = co_party_map.get(&p.puuid) {
