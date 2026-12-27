@@ -262,6 +262,7 @@ pub async fn get_tokens_from_profile(profile_id: &str) -> Result<RiotTokens, Str
 async fn get_tokens_from_profile_uncached(profile_id: &str) -> Result<RiotTokens, String> {
     let yaml = load_profile_session(profile_id)?;
 
+    let mut transient_auth_failure = false;
     // Try modern 2026+ refresh_token from psl.authorization.riot-client.refresh_token
     if let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&yaml) {
         if let Some(refresh_token) = doc
@@ -275,7 +276,12 @@ async fn get_tokens_from_profile_uncached(profile_id: &str) -> Result<RiotTokens
                 match exchange_refresh_token(refresh_token).await {
                     Ok(tokens) => return Ok(tokens),
                     Err(e) => {
-                        // Refresh token may be expired — log but try cookie fallback
+                        // Log but try cookie fallback. A transient failure
+                        // (429/5xx/network) must NOT be reported as an expired
+                        // session — that false flag is what users kept seeing.
+                        if e.starts_with("TEMPORARY") {
+                            transient_auth_failure = true;
+                        }
                         eprintln!("Refresh token exchange failed: {}", e);
                     }
                 }
@@ -290,6 +296,9 @@ async fn get_tokens_from_profile_uncached(profile_id: &str) -> Result<RiotTokens
         }
     }
 
+    if transient_auth_failure {
+        return Err("TEMPORARY: Riot auth was unreachable or rate-limited; retry shortly.".to_string());
+    }
     Err("Session expired. Please open Riot Client, sign in, then use 'Import Currently Signed-In Account'.".to_string())
 }
 
@@ -309,9 +318,15 @@ async fn exchange_refresh_token(refresh_token: &str) -> Result<RiotTokens, Strin
         ))
         .send()
         .await
-        .map_err(|e| format!("Refresh token request failed: {}", e))?;
+        .map_err(|e| format!("TEMPORARY: refresh token request failed: {}", e))?;
 
     let status = resp.status();
+    if status.as_u16() == 429 || status.is_server_error() {
+        return Err(format!(
+            "TEMPORARY: Riot auth returned {} during refresh; retry shortly.",
+            status
+        ));
+    }
     let body = resp.text().await.map_err(|e| format!("Failed to read response: {}", e))?;
     let json: Value = serde_json::from_str(&body)
         .map_err(|_| format!("Invalid response from Riot auth server (status {}): {}", status, &body[..body.len().min(200)]))?;
@@ -320,7 +335,11 @@ async fn exchange_refresh_token(refresh_token: &str) -> Result<RiotTokens, Strin
         .as_str()
         .ok_or_else(|| {
             if let Some(err) = json["error"].as_str() {
-                format!("Riot rejected refresh token: {} (token may be expired)", err)
+                if err == "invalid_grant" {
+                    format!("Riot rejected refresh token: {} (token may be expired)", err)
+                } else {
+                    format!("TEMPORARY: Riot auth error during refresh: {}", err)
+                }
             } else {
                 format!("No access token in response (status {})", status)
             }
@@ -347,7 +366,7 @@ async fn try_cookie_reauth(cookie_header: &str) -> Result<RiotTokens, String> {
         .header(USER_AGENT, "RiotClient/99.0.0.2279282.4374337 rso-auth (Windows;10;;Professional, x64)")
         .send()
         .await
-        .map_err(|e| format!("Cookie re-auth request failed: {}", e))?;
+        .map_err(|e| format!("TEMPORARY: cookie re-auth request failed: {}", e))?;
 
     let location = resp
         .headers()

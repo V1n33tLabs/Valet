@@ -114,17 +114,51 @@ export function App() {
     }
   };
 
+
+  // A transient Riot failure (429 from refreshing 10 accounts at once, a
+  // network blip) must never flag an account as session-expired. Backend
+  // marks those TEMPORARY; real expiry is confirmed with one retry first.
+  const isRealExpiryError = (err: unknown) => {
+    const msg = String(err ?? "").toLowerCase();
+    if (msg.includes("temporary")) return false;
+    return (
+      msg.includes("401") ||
+      msg.includes("unauthorized") ||
+      msg.includes("expired") ||
+      msg.includes("no saved session") ||
+      msg.includes("could not decrypt") ||
+      msg.includes("invalid token") ||
+      msg.includes("re-capture") ||
+      msg.includes("sign in again")
+    );
+  };
+
+  const refreshWithRetry = async (acc: { profileId?: string; region?: string }) => {
+    try {
+      return await invoke<FetchedAccountData>("refresh_account_stats", {
+        profileId: acc.profileId,
+        fallbackRegion: acc.region ?? null,
+      });
+    } catch (err) {
+      await new Promise((r) => setTimeout(r, 3000));
+      return invoke<FetchedAccountData>("refresh_account_stats", {
+        profileId: acc.profileId,
+        fallbackRegion: acc.region ?? null,
+      });
+    }
+  };
+
   const didAutoRefreshRef = useRef(false);
 
   useEffect(() => {
     if (didAutoRefreshRef.current || accounts.length === 0) return;
     didAutoRefreshRef.current = true;
-    accounts.forEach((acc) => {
-      if (!acc.profileId) return;
-      invoke<FetchedAccountData>("refresh_account_stats", {
-        profileId: acc.profileId,
-        fallbackRegion: acc.region ?? null,
-      })
+    // Stagger in batches of 3: firing all accounts at Riot auth at once
+    // rate-limits some of them, which used to surface as false expiries.
+    const queue = accounts.filter((acc) => acc.profileId);
+    queue.forEach((acc, i) => {
+      setTimeout(() => {
+      refreshWithRetry(acc)
         .then((data) => {
           updateAccount(acc.id, {
             riotId: data.riotId,
@@ -144,20 +178,11 @@ export function App() {
           });
         })
         .catch((err) => {
-          const msg = String(err ?? "").toLowerCase();
-          const isRealExpiry =
-            msg.includes("401") ||
-            msg.includes("unauthorized") ||
-            msg.includes("expired") ||
-            msg.includes("no saved session") ||
-            msg.includes("could not decrypt") ||
-            msg.includes("invalid token") ||
-            msg.includes("re-capture") ||
-            msg.includes("sign in again");
-          if (isRealExpiry) {
+          if (isRealExpiryError(err)) {
             updateAccount(acc.id, { sessionExpired: true });
           }
         });
+      }, Math.floor(i / 3) * 1200);
     });
   }, [accounts]);
 
@@ -169,10 +194,7 @@ export function App() {
     }
 
     try {
-      const data = await invoke<FetchedAccountData>("refresh_account_stats", {
-        profileId: acc.profileId,
-        fallbackRegion: acc.region ?? null,
-      });
+      const data = await refreshWithRetry(acc);
       updateAccount(id, {
         riotId: data.riotId,
         puuid: data.puuid,
@@ -191,17 +213,7 @@ export function App() {
       });
       showToast(`Updated stats for ${data.riotId}`);
     } catch (err) {
-      const msg = String(err ?? "").toLowerCase();
-      const isRealExpiry =
-        msg.includes("401") ||
-        msg.includes("unauthorized") ||
-        msg.includes("expired") ||
-        msg.includes("no saved session") ||
-        msg.includes("could not decrypt") ||
-        msg.includes("invalid token") ||
-        msg.includes("re-capture") ||
-        msg.includes("sign in again");
-      if (isRealExpiry) {
+      if (isRealExpiryError(err)) {
         updateAccount(id, { sessionExpired: true });
         showToast(`Session expired for ${acc.riotId ?? acc.displayName}. Click Sign In on the card to reconnect.`, true);
       } else {
