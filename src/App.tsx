@@ -12,6 +12,7 @@ import { ShopView } from "./views/ShopView";
 import { StrategiesView } from "./views/StrategiesView";
 import { LineupsView } from "./views/LineupsView";
 import { DeathReviewView } from "./views/DeathReviewView";
+import { DeathCardPopup } from "./components/DeathCardPopup";
 import { FriendsView } from "./views/FriendsView";
 import {
   AiAnalysisView,
@@ -661,6 +662,13 @@ export function App() {
         onCaptured={(profileId, data, nickname) => {
           upsertCapturedAccount(profileId, data, nickname);
           showToast(`Captured ${data.riotId} (${data.region})`);
+        }}
+      />
+      <DeathCardPopup
+        activeAccount={activeAccount}
+        onOpenReview={() => {
+          setTopMode("companion");
+          setView("death-review");
         }}
       />
     </div>
