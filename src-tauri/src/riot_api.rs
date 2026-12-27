@@ -2920,7 +2920,7 @@ pub async fn fetch_live_match(
                     })
                 };
                 if let Some(m) = cached {
-                    detail_handles.push(tokio::spawn(async move { m }));
+                    detail_handles.push(tokio::spawn(async move { (mid, m) }));
                     continue;
                 }
                 let client = client.clone();
@@ -2960,13 +2960,19 @@ pub async fn fetch_live_match(
                             }
                         }
                     }
-                    m
+                    (mid, m)
                 }));
             }
             let mut match_party_maps: Vec<std::collections::HashMap<String, String>> = Vec::new();
             for h in detail_handles {
-                if let Ok(m) = h.await {
+                if let Ok((mid, m)) = h.await {
                     if !m.is_empty() {
+                        // Populate the per-match cache the lookup above reads;
+                        // without this every 90s roster expiry re-fetches up
+                        // to ~30 match details in one burst.
+                        let mut guard = party_cache.lock().await;
+                        guard.insert(mid, (std::time::Instant::now(), m.clone()));
+                        drop(guard);
                         match_party_maps.push(m);
                     }
                 }
@@ -3033,15 +3039,46 @@ pub async fn fetch_live_match(
                     }
                 }
             }
-            for ((a, b), n) in pair_counts {
-                if n >= 2 {
-                    let gid = format!("coplay-{}-{}", &a[..8.min(a.len())], &b[..8.min(b.len())]);
-                    co_party_map.entry(a).or_insert_with(|| gid.clone());
-                    co_party_map.entry(b).or_insert(gid);
+            // Union the repeated co-play pairs into components first: pair
+            // ids would split a trio (a-b, a-c, b-c) and leave one member
+            // with a group of one, which the UI does not render.
+            let mut parent: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            fn find(
+                parent: &mut std::collections::HashMap<String, String>,
+                x: &str,
+            ) -> String {
+                let p = parent.get(x).cloned().unwrap_or_else(|| x.to_string());
+                if p == x {
+                    return p;
+                }
+                let root = find(parent, &p);
+                parent.insert(x.to_string(), root.clone());
+                root
+            }
+            for ((a, b), n) in &pair_counts {
+                if *n >= 2
+                    && !co_party_map.contains_key(a)
+                    && !co_party_map.contains_key(b)
+                {
+                    parent.entry(a.clone()).or_insert_with(|| a.clone());
+                    parent.entry(b.clone()).or_insert_with(|| b.clone());
+                    let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                    if ra != rb {
+                        parent.insert(ra, rb);
+                    }
                 }
             }
-            let mut guard = party_cache.lock().await;
-            guard.insert(roster_key, (std::time::Instant::now(), co_party_map.clone()));
+            let members: Vec<String> = parent.keys().cloned().collect();
+            for member in members {
+                let root = find(&mut parent, &member);
+                let gid = format!("coplay-{}", &root[..8.min(root.len())]);
+                co_party_map.entry(member).or_insert(gid);
+            }
+            if !match_party_maps.is_empty() {
+                let mut guard = party_cache.lock().await;
+                guard.insert(roster_key, (std::time::Instant::now(), co_party_map.clone()));
+            }
             co_party_map
         };
         for p in &mut players {
