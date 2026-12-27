@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Crosshair, Loader2, RefreshCw, ShieldAlert, Skull, Target } from "lucide-react";
+import { ArrowLeft, ChevronRight, Crosshair, Loader2, RefreshCw, ShieldAlert, Skull, Target } from "lucide-react";
 import type { Account, MatchDetailsData, MatchHistoryEntry } from "../types/account";
-import { resolveAgent, resolveMapName, type ResolvedAgent } from "../utils/matchHelpers";
+import { resolveAgent, resolveMapAsset, resolveMapName, type ResolvedAgent } from "../utils/matchHelpers";
 import { computeDeathReview } from "../utils/deathReview";
 
 // Death Review (trial): AIMLO-style "why did you die that round?" cards,
@@ -21,7 +21,8 @@ export function DeathReviewView({
 }) {
   const [selectedId, setSelectedId] = useState(activeAccount?.id || accounts[0]?.id || "");
   const [matches, setMatches] = useState<MatchHistoryEntry[]>([]);
-  const [matchIdx, setMatchIdx] = useState(0);
+  const [matchIdx, setMatchIdx] = useState<number | null>(null);
+  const [matchMeta, setMatchMeta] = useState<Record<string, { map: string; splash: string | null; agent: ResolvedAgent }>>({});
   const [detail, setDetail] = useState<MatchDetailsData | null>(null);
   const [mapName, setMapName] = useState("");
   const [weapons, setWeapons] = useState<Record<string, string>>({});
@@ -32,7 +33,7 @@ export function DeathReviewView({
   const [popupOn, setPopupOn] = useState(() => localStorage.getItem("valet-death-popup") !== "off");
 
   const selected = accounts.find((a) => a.id === selectedId) || activeAccount || accounts[0];
-  const match = matches[matchIdx] ?? null;
+  const match = matchIdx === null ? null : matches[matchIdx] ?? null;
 
   useEffect(() => {
     fetch("https://valorant-api.com/v1/weapons")
@@ -53,14 +54,23 @@ export function DeathReviewView({
       profileId: selected.profileId,
       fallbackRegion: selected.region ?? null,
       startIndex: 0,
-      count: 10,
+      count: 15,
     })
       .then((raw) => {
         const data = raw.filter(
           (m) => m.queue.toLowerCase() === "competitive" || m.queue.toLowerCase() === "unrated"
         );
         setMatches(data);
-        setMatchIdx(0);
+        setMatchIdx(null);
+        Promise.all(
+          data.map(async (m) => {
+            const [asset, agent] = await Promise.all([
+              resolveMapAsset(m.mapId),
+              resolveAgent(m.agentId),
+            ]);
+            return [m.matchId, { map: asset.name, splash: asset.listViewUrl, agent }] as const;
+          })
+        ).then((entries) => setMatchMeta(Object.fromEntries(entries)));
         if (!data.length) setError("No competitive/unrated matches found for this account yet.");
       })
       .catch((e) => setError(String(e)))
@@ -153,22 +163,85 @@ export function DeathReviewView({
         </div>
       </div>
 
-      {matches.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {matches.slice(0, 5).map((m, i) => (
-            <button
-              key={m.matchId}
-              onClick={() => setMatchIdx(i)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
-                i === matchIdx
-                  ? "bg-[#ff4655]/15 border-[#ff4655]/50 text-white"
-                  : "bg-white/[0.04] border-white/[0.08] text-gray-400 hover:text-white"
-              }`}
-            >
-              {i === 0 ? "Latest" : `-${i}`} · {m.teamScore}:{m.enemyScore} · {m.kills}/{m.deaths}/{m.assists}
-            </button>
-          ))}
-          {mapName && <span className="self-center text-xs font-bold text-gray-400">{mapName}</span>}
+      {matchIdx === null && !loading && matches.length > 0 && (
+        <div className="space-y-2 pb-4">
+          <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-400">
+            Pick a match to review your deaths
+          </div>
+          {matches.map((m, i) => {
+            const meta = matchMeta[m.matchId];
+            const when = m.startTimeMs
+              ? new Date(m.startTimeMs).toLocaleString([], {
+                  day: "numeric",
+                  month: "short",
+                  hour: "numeric",
+                  minute: "2-digit",
+                })
+              : "";
+            return (
+              <button
+                key={m.matchId}
+                onClick={() => setMatchIdx(i)}
+                className="w-full flex items-center gap-3 p-3 rounded-2xl bg-gradient-to-r from-[#141522] to-[#0a0b12] border border-white/[0.09] hover:border-[#ff4655]/50 transition-all text-left overflow-hidden relative"
+              >
+                {meta?.splash && (
+                  <img
+                    src={meta.splash}
+                    alt={meta.map}
+                    className="absolute inset-0 w-full h-full object-cover opacity-25 pointer-events-none"
+                  />
+                )}
+                {meta?.agent.iconUrl && (
+                  <img
+                    src={meta.agent.iconUrl}
+                    alt={meta.agent.name}
+                    className="relative w-11 h-11 rounded-xl border border-white/15"
+                  />
+                )}
+                <div className="relative min-w-0">
+                  <div className="text-sm font-extrabold text-white">
+                    {meta?.map ?? "Match"} · {meta?.agent.name ?? ""}
+                    {i === 0 && (
+                      <span className="ml-2 px-1.5 py-0.5 rounded bg-[#ff4655]/20 border border-[#ff4655]/40 text-[9px] font-black uppercase tracking-wider text-[#ff8a94]">
+                        Latest
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-gray-400">
+                    {m.queue} · {when} · {m.deaths} deaths to review
+                  </div>
+                </div>
+                <div className="relative ml-auto text-right">
+                  <div className={`text-base font-black ${m.won ? "text-emerald-300" : "text-[#ff8a94]"}`}>
+                    {m.teamScore}:{m.enemyScore} {m.won ? "W" : "L"}
+                  </div>
+                  <div className="text-xs font-bold text-gray-300">
+                    {m.kills}/{m.deaths}/{m.assists}
+                    {m.isRanked && m.rrChange !== 0 && (
+                      <span className={m.rrChange > 0 ? "text-emerald-300" : "text-[#ff8a94]"}>
+                        {" "}· {m.rrChange > 0 ? "+" : ""}{m.rrChange} RR
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <ChevronRight className="relative w-4 h-4 text-gray-500 shrink-0" />
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {match && (
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            onClick={() => setMatchIdx(null)}
+            className="px-3 py-1.5 rounded-lg bg-white/[0.06] border border-white/10 text-xs font-bold text-white inline-flex items-center gap-1.5 hover:bg-white/[0.12]"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> All matches
+          </button>
+          <span className="text-sm font-extrabold text-white">
+            {mapName} · {match.teamScore}:{match.enemyScore} · {match.kills}/{match.deaths}/{match.assists}
+          </span>
         </div>
       )}
 
@@ -179,7 +252,7 @@ export function DeathReviewView({
       )}
       {!loading && error && <div className="text-sm text-[#ff8a94] py-6">{error}</div>}
 
-      {!loading && pattern && (
+      {match && !loading && pattern && (
         <div className="p-4 rounded-2xl bg-gradient-to-r from-[#ff4655]/20 to-transparent border border-[#ff4655]/35">
           <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-[0.16em] text-[#ff8a94]">
             <ShieldAlert className="w-3.5 h-3.5" /> Does it keep happening?
@@ -191,11 +264,11 @@ export function DeathReviewView({
         </div>
       )}
 
-      {!loading && !error && cards.length === 0 && match && (
+      {match && !loading && !error && cards.length === 0 && (
         <div className="text-sm text-gray-400 py-6">No deaths recorded in this match. Flawless.</div>
       )}
 
-      <div className={`grid grid-cols-1 xl:grid-cols-2 gap-3 pb-4 ${loading ? "hidden" : ""}`}>
+      <div className={`grid grid-cols-1 xl:grid-cols-2 gap-3 pb-4 ${loading || !match ? "hidden" : ""}`}>
         {cards.map((c) => (
           <div
             key={c.roundNum}

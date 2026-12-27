@@ -135,7 +135,7 @@ export function computeDeathReview(
           timeSec: k.timeMs / 1000,
           killerName: killer?.riotId ?? "Unknown",
           killerAgent: agentByPuuid[k.killerPuuid] ?? { name: "Agent", iconUrl: null },
-          weapon: weapons[k.weaponId?.toLowerCase()] ?? ABILITY_KILL_LABEL[k.weaponId] ?? "weapon",
+          weapon: weapons[k.weaponId?.toLowerCase()] ?? ABILITY_KILL_LABEL[k.weaponId] ?? "ability",
           wonRound: r.winningTeam === self.teamId,
           aliveUs: beforeUs,
           aliveThem: beforeThem,
