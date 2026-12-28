@@ -11,6 +11,7 @@ import { computeDeathReview, type DeathCard, type DeathPattern } from "../utils/
 // the toggle in Death Review (localStorage "valet-death-popup").
 
 interface PopupData {
+  matchId: string;
   mapName: string;
   score: string;
   deaths: number;
@@ -23,7 +24,7 @@ export function DeathCardPopup({
   onOpenReview,
 }: {
   activeAccount: Account | null;
-  onOpenReview: () => void;
+  onOpenReview: (matchId: string) => void;
 }) {
   const [popup, setPopup] = useState<PopupData | null>(null);
   const wasIngame = useRef(false);
@@ -78,6 +79,7 @@ export function DeathCardPopup({
       const worst =
         cards.find((c) => !c.wonRound && c.verdict !== "Fair duel") ?? cards[0];
       setPopup({
+        matchId: match.matchId,
         mapName,
         score: `${match.teamScore}:${match.enemyScore}`,
         deaths: cards.length,
@@ -166,7 +168,7 @@ export function DeathCardPopup({
       <button
         onClick={() => {
           setPopup(null);
-          onOpenReview();
+          onOpenReview(popup.matchId);
         }}
         className="mt-3 w-full px-3 py-2 rounded-lg bg-[#ff4655] hover:bg-[#ff5c6c] text-white text-xs font-black uppercase tracking-wider transition-all"
       >

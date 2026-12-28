@@ -40,6 +40,7 @@ import type { FetchedAccountData } from "./types/account";
 export function App() {
   const [topMode, setTopMode] = useState<TopMode>("companion");
   const [view, setView] = useState<AppView>("dashboard");
+  const [deathReviewMatchId, setDeathReviewMatchId] = useState<string | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
@@ -576,7 +577,7 @@ export function App() {
               )}
 
               {view === "death-review" && (
-                <DeathReviewView accounts={accounts} activeAccount={activeAccount} />
+                <DeathReviewView accounts={accounts} activeAccount={activeAccount} initialMatchId={deathReviewMatchId} />
               )}
 
               {view === "progression" && (
@@ -678,7 +679,8 @@ export function App() {
       />
       <DeathCardPopup
         activeAccount={activeAccount}
-        onOpenReview={() => {
+        onOpenReview={(matchId) => {
+          setDeathReviewMatchId(matchId);
           setTopMode("companion");
           setView("death-review");
         }}

@@ -15,9 +15,11 @@ const fmtTime = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(se
 export function DeathReviewView({
   accounts,
   activeAccount,
+  initialMatchId,
 }: {
   accounts: Account[];
   activeAccount: Account | null;
+  initialMatchId?: string | null;
 }) {
   const [selectedId, setSelectedId] = useState(activeAccount?.id || accounts[0]?.id || "");
   const [matches, setMatches] = useState<MatchHistoryEntry[]>([]);
@@ -61,7 +63,12 @@ export function DeathReviewView({
           (m) => m.queue.toLowerCase() === "competitive" || m.queue.toLowerCase() === "unrated"
         );
         setMatches(data);
-        setMatchIdx(null);
+        // Deep link from the end-of-match popup: open that match directly.
+        // Normal sidebar entry (no initialMatchId) opens the match list.
+        const deepIdx = initialMatchId
+          ? data.findIndex((m) => m.matchId === initialMatchId)
+          : -1;
+        setMatchIdx(deepIdx >= 0 ? deepIdx : null);
         Promise.all(
           data.map(async (m) => {
             const [asset, agent] = await Promise.all([
@@ -107,6 +114,13 @@ export function DeathReviewView({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [match?.matchId, selected?.id]);
+
+  useEffect(() => {
+    if (!initialMatchId || matches.length === 0) return;
+    const idx = matches.findIndex((m) => m.matchId === initialMatchId);
+    if (idx >= 0) setMatchIdx(idx);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialMatchId]);
 
   const { cards, pattern } = useMemo(
     () => computeDeathReview(detail, match, selected, weapons, agentByPuuid),
