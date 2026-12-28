@@ -16,10 +16,12 @@ export function DeathReviewView({
   accounts,
   activeAccount,
   initialMatchId,
+  onInitialMatchConsumed,
 }: {
   accounts: Account[];
   activeAccount: Account | null;
   initialMatchId?: string | null;
+  onInitialMatchConsumed?: () => void;
 }) {
   const [selectedId, setSelectedId] = useState(activeAccount?.id || accounts[0]?.id || "");
   const [matches, setMatches] = useState<MatchHistoryEntry[]>([]);
@@ -69,6 +71,9 @@ export function DeathReviewView({
           ? data.findIndex((m) => m.matchId === initialMatchId)
           : -1;
         setMatchIdx(deepIdx >= 0 ? deepIdx : null);
+        // Consume the deep link once it lands, so Refresh and later
+        // sidebar entries open the match list again, not this match.
+        if (deepIdx >= 0) onInitialMatchConsumed?.();
         Promise.all(
           data.map(async (m) => {
             const [asset, agent] = await Promise.all([
@@ -118,9 +123,16 @@ export function DeathReviewView({
   useEffect(() => {
     if (!initialMatchId || matches.length === 0) return;
     const idx = matches.findIndex((m) => m.matchId === initialMatchId);
-    if (idx >= 0) setMatchIdx(idx);
+    if (idx >= 0) {
+      setMatchIdx(idx);
+      onInitialMatchConsumed?.();
+    } else if (activeAccount && selectedId !== activeAccount.id) {
+      // Popup is for the active account; if this view was left on another
+      // account, switch so the deep-linked match can be found.
+      setSelectedId(activeAccount.id);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialMatchId]);
+  }, [initialMatchId, matches]);
 
   const { cards, pattern } = useMemo(
     () => computeDeathReview(detail, match, selected, weapons, agentByPuuid),

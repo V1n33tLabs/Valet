@@ -291,8 +291,16 @@ async fn get_tokens_from_profile_uncached(profile_id: &str) -> Result<RiotTokens
 
     // Fallback: legacy cookie re-auth (pre-2025 Riot Client format)
     if let Some((cookie_header, _)) = extract_cookies_from_yaml(&yaml) {
-        if let Ok(tokens) = try_cookie_reauth(&cookie_header).await {
-            return Ok(tokens);
+        match try_cookie_reauth(&cookie_header).await {
+            Ok(tokens) => return Ok(tokens),
+            Err(e) => {
+                // A rate-limited/unreachable cookie re-auth is not an
+                // expired session either — same false flag, other door.
+                if e.starts_with("TEMPORARY") {
+                    transient_auth_failure = true;
+                }
+                eprintln!("Cookie re-auth failed: {}", e);
+            }
         }
     }
 
@@ -327,9 +335,17 @@ async fn exchange_refresh_token(refresh_token: &str) -> Result<RiotTokens, Strin
             status
         ));
     }
-    let body = resp.text().await.map_err(|e| format!("Failed to read response: {}", e))?;
-    let json: Value = serde_json::from_str(&body)
-        .map_err(|_| format!("Invalid response from Riot auth server (status {}): {}", status, &body[..body.len().min(200)]))?;
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("TEMPORARY: failed to read Riot auth response: {}", e))?;
+    let json: Value = serde_json::from_str(&body).map_err(|_| {
+        format!(
+            "TEMPORARY: invalid response from Riot auth server (status {}): {}",
+            status,
+            &body[..body.len().min(200)]
+        )
+    })?;
 
     let access_token = json["access_token"]
         .as_str()
@@ -341,7 +357,9 @@ async fn exchange_refresh_token(refresh_token: &str) -> Result<RiotTokens, Strin
                     format!("TEMPORARY: Riot auth error during refresh: {}", err)
                 }
             } else {
-                format!("No access token in response (status {})", status)
+                // No error field means Riot didn't actually reject the
+                // grant; don't let a bare 401 here flag the card expired.
+                format!("TEMPORARY: no access token in response (status {})", status)
             }
         })?
         .to_string();
@@ -367,6 +385,14 @@ async fn try_cookie_reauth(cookie_header: &str) -> Result<RiotTokens, String> {
         .send()
         .await
         .map_err(|e| format!("TEMPORARY: cookie re-auth request failed: {}", e))?;
+
+    let status = resp.status();
+    if status.as_u16() == 429 || status.is_server_error() {
+        return Err(format!(
+            "TEMPORARY: Riot auth returned {} during cookie re-auth; retry shortly.",
+            status
+        ));
+    }
 
     let location = resp
         .headers()
@@ -396,14 +422,14 @@ async fn build_tokens_from_access(
         .json(&serde_json::json!({}))
         .send()
         .await
-        .map_err(|e| format!("Entitlements request failed: {}", e))?
+        .map_err(|e| format!("TEMPORARY: entitlements request failed: {}", e))?
         .json()
         .await
-        .map_err(|e| format!("Entitlements parse failed: {}", e))?;
+        .map_err(|e| format!("TEMPORARY: entitlements parse failed: {}", e))?;
 
     let entitlements_token = ent_resp["entitlements_token"]
         .as_str()
-        .ok_or_else(|| "Failed to obtain entitlements token.".to_string())?
+        .ok_or_else(|| "TEMPORARY: failed to obtain entitlements token.".to_string())?
         .to_string();
 
     let (riot_id, puuid) = fetch_userinfo_with_puuid(&access_token).await?;
@@ -444,14 +470,14 @@ async fn fetch_userinfo_with_puuid(access_token: &str) -> Result<(String, String
         .header(AUTHORIZATION, format!("Bearer {}", access_token))
         .send()
         .await
-        .map_err(|e| format!("Failed to fetch userinfo: {}", e))?
+        .map_err(|e| format!("TEMPORARY: failed to fetch userinfo: {}", e))?
         .json()
         .await
-        .map_err(|e| format!("Failed to parse userinfo: {}", e))?;
+        .map_err(|e| format!("TEMPORARY: failed to parse userinfo: {}", e))?;
 
     let puuid = info["sub"]
         .as_str()
-        .ok_or_else(|| "Missing PUUID in userinfo.".to_string())?
+        .ok_or_else(|| "TEMPORARY: missing PUUID in userinfo.".to_string())?
         .to_string();
     let game_name = info["acct"]["game_name"].as_str().unwrap_or("Player");
     let tag_line = info["acct"]["tag_line"].as_str().unwrap_or("0000");

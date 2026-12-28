@@ -577,7 +577,7 @@ export function App() {
               )}
 
               {view === "death-review" && (
-                <DeathReviewView accounts={accounts} activeAccount={activeAccount} initialMatchId={deathReviewMatchId} />
+                <DeathReviewView accounts={accounts} activeAccount={activeAccount} initialMatchId={deathReviewMatchId} onInitialMatchConsumed={() => setDeathReviewMatchId(null)} />
               )}
 
               {view === "progression" && (
