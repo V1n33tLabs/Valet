@@ -15,17 +15,20 @@ const fmtTime = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(se
 export function DeathReviewView({
   accounts,
   activeAccount,
-  initialMatchId,
+  initialMatch,
   onInitialMatchConsumed,
 }: {
   accounts: Account[];
   activeAccount: Account | null;
-  initialMatchId?: string | null;
+  initialMatch?: MatchHistoryEntry | null;
   onInitialMatchConsumed?: () => void;
 }) {
   const [selectedId, setSelectedId] = useState(activeAccount?.id || accounts[0]?.id || "");
   const [matches, setMatches] = useState<MatchHistoryEntry[]>([]);
   const [matchIdx, setMatchIdx] = useState<number | null>(null);
+  // Deep-linked match from the popup: carried as a full entry so opening it
+  // never depends on finding it in the fetched list.
+  const [forcedMatch, setForcedMatch] = useState<MatchHistoryEntry | null>(null);
   const [matchMeta, setMatchMeta] = useState<Record<string, { map: string; splash: string | null; agent: ResolvedAgent }>>({});
   const [detail, setDetail] = useState<MatchDetailsData | null>(null);
   const [mapName, setMapName] = useState("");
@@ -37,7 +40,7 @@ export function DeathReviewView({
   const [popupOn, setPopupOn] = useState(() => localStorage.getItem("valet-death-popup") !== "off");
 
   const selected = accounts.find((a) => a.id === selectedId) || activeAccount || accounts[0];
-  const match = matchIdx === null ? null : matches[matchIdx] ?? null;
+  const match = forcedMatch ?? (matchIdx === null ? null : matches[matchIdx] ?? null);
 
   useEffect(() => {
     fetch("https://valorant-api.com/v1/weapons")
@@ -65,15 +68,7 @@ export function DeathReviewView({
           (m) => m.queue.toLowerCase() === "competitive" || m.queue.toLowerCase() === "unrated"
         );
         setMatches(data);
-        // Deep link from the end-of-match popup: open that match directly.
-        // Normal sidebar entry (no initialMatchId) opens the match list.
-        const deepIdx = initialMatchId
-          ? data.findIndex((m) => m.matchId === initialMatchId)
-          : -1;
-        setMatchIdx(deepIdx >= 0 ? deepIdx : null);
-        // Consume the deep link once it lands, so Refresh and later
-        // sidebar entries open the match list again, not this match.
-        if (deepIdx >= 0) onInitialMatchConsumed?.();
+        if (!forcedMatch) setMatchIdx(null);
         Promise.all(
           data.map(async (m) => {
             const [asset, agent] = await Promise.all([
@@ -121,18 +116,15 @@ export function DeathReviewView({
   }, [match?.matchId, selected?.id]);
 
   useEffect(() => {
-    if (!initialMatchId || matches.length === 0) return;
-    const idx = matches.findIndex((m) => m.matchId === initialMatchId);
-    if (idx >= 0) {
-      setMatchIdx(idx);
-      onInitialMatchConsumed?.();
-    } else if (activeAccount && selectedId !== activeAccount.id) {
-      // Popup is for the active account; if this view was left on another
-      // account, switch so the deep-linked match can be found.
-      setSelectedId(activeAccount.id);
-    }
+    if (!initialMatch) return;
+    // Popup deep link: open that exact match, consume the prop so later
+    // sidebar entries show the list again.
+    if (activeAccount) setSelectedId(activeAccount.id);
+    setForcedMatch(initialMatch);
+    setMatchIdx(null);
+    onInitialMatchConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialMatchId, matches]);
+  }, [initialMatch]);
 
   const { cards, pattern } = useMemo(
     () => computeDeathReview(detail, match, selected, weapons, agentByPuuid),
@@ -156,7 +148,7 @@ export function DeathReviewView({
         <div className="flex items-center gap-2">
           <select
             value={selected?.id ?? ""}
-            onChange={(e) => setSelectedId(e.target.value)}
+            onChange={(e) => { setForcedMatch(null); setMatchIdx(null); setSelectedId(e.target.value); }}
             className="px-3 py-1.5 rounded-lg bg-white/[0.06] border border-white/10 text-xs font-bold text-white"
           >
             {accounts.map((a) => (
@@ -189,7 +181,7 @@ export function DeathReviewView({
         </div>
       </div>
 
-      {matchIdx === null && !loading && matches.length > 0 && (
+      {!match && !loading && matches.length > 0 && (
         <div className="space-y-2 pb-4">
           <div className="text-[11px] font-black uppercase tracking-[0.16em] text-gray-400">
             Pick a match to review your deaths
@@ -260,7 +252,7 @@ export function DeathReviewView({
       {match && (
         <div className="flex flex-wrap items-center gap-3">
           <button
-            onClick={() => setMatchIdx(null)}
+            onClick={() => { setForcedMatch(null); setMatchIdx(null); }}
             className="px-3 py-1.5 rounded-lg bg-white/[0.06] border border-white/10 text-xs font-bold text-white inline-flex items-center gap-1.5 hover:bg-white/[0.12]"
           >
             <ArrowLeft className="w-3.5 h-3.5" /> All matches

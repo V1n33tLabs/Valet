@@ -24,7 +24,7 @@ import {
   DiscordView,
   loadDiscordRpcSettings,
 } from "./views/CompanionExtrasViews";
-import type { LiveMatchData, PartyData } from "./types/account";
+import type { LiveMatchData, PartyData, MatchHistoryEntry } from "./types/account";
 import { formatQueueName, resolveAgent, resolveMapAsset } from "./utils/matchHelpers";
 import { getRankIconUrl, getRankLabel } from "./utils/rankHelpers";
 import { SettingsView } from "./views/SettingsView";
@@ -40,7 +40,7 @@ import type { FetchedAccountData } from "./types/account";
 export function App() {
   const [topMode, setTopMode] = useState<TopMode>("companion");
   const [view, setView] = useState<AppView>("dashboard");
-  const [deathReviewMatchId, setDeathReviewMatchId] = useState<string | null>(null);
+  const [deathReviewMatch, setDeathReviewMatch] = useState<MatchHistoryEntry | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
@@ -577,7 +577,7 @@ export function App() {
               )}
 
               {view === "death-review" && (
-                <DeathReviewView accounts={accounts} activeAccount={activeAccount} initialMatchId={deathReviewMatchId} onInitialMatchConsumed={() => setDeathReviewMatchId(null)} />
+                <DeathReviewView accounts={accounts} activeAccount={activeAccount} initialMatch={deathReviewMatch} onInitialMatchConsumed={() => setDeathReviewMatch(null)} />
               )}
 
               {view === "progression" && (
@@ -679,8 +679,8 @@ export function App() {
       />
       <DeathCardPopup
         activeAccount={activeAccount}
-        onOpenReview={(matchId) => {
-          setDeathReviewMatchId(matchId);
+        onOpenReview={(entry) => {
+          setDeathReviewMatch(entry);
           setTopMode("companion");
           setView("death-review");
         }}

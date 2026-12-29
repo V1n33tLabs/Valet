@@ -11,7 +11,7 @@ import { computeDeathReview, type DeathCard, type DeathPattern } from "../utils/
 // the toggle in Death Review (localStorage "valet-death-popup").
 
 interface PopupData {
-  matchId: string;
+  entry: MatchHistoryEntry;
   mapName: string;
   score: string;
   deaths: number;
@@ -24,7 +24,7 @@ export function DeathCardPopup({
   onOpenReview,
 }: {
   activeAccount: Account | null;
-  onOpenReview: (matchId: string) => void;
+  onOpenReview: (entry: MatchHistoryEntry) => void;
 }) {
   const [popup, setPopup] = useState<PopupData | null>(null);
   const wasIngame = useRef(false);
@@ -55,7 +55,7 @@ export function DeathCardPopup({
       const [detail, mapName, weapons] = await Promise.all([
         invoke<MatchDetailsData>("fetch_match_details", {
           profileId: activeAccount.profileId as string,
-          matchId: match.matchId,
+          entry: match,
           fallbackRegion: activeAccount.region ?? null,
         }).catch(() => null),
         resolveMapName(match.mapId),
@@ -79,7 +79,7 @@ export function DeathCardPopup({
       const worst =
         cards.find((c) => !c.wonRound && c.verdict !== "Fair duel") ?? cards[0];
       setPopup({
-        matchId: match.matchId,
+        entry: match,
         mapName,
         score: `${match.teamScore}:${match.enemyScore}`,
         deaths: cards.length,
@@ -168,7 +168,7 @@ export function DeathCardPopup({
       <button
         onClick={() => {
           setPopup(null);
-          onOpenReview(popup.matchId);
+          onOpenReview(popup.entry);
         }}
         className="mt-3 w-full px-3 py-2 rounded-lg bg-[#ff4655] hover:bg-[#ff5c6c] text-white text-xs font-black uppercase tracking-wider transition-all"
       >
