@@ -55,7 +55,7 @@ export function DeathCardPopup({
       const [detail, mapName, weapons] = await Promise.all([
         invoke<MatchDetailsData>("fetch_match_details", {
           profileId: activeAccount.profileId as string,
-          entry: match,
+          matchId: match.matchId,
           fallbackRegion: activeAccount.region ?? null,
         }).catch(() => null),
         resolveMapName(match.mapId),
