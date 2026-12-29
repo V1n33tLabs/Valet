@@ -109,26 +109,58 @@ async fn fetch_lineups_results(
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
-    let payload = serde_json::json!({
-        "map": map,
-        "abilities": abilities,
-        "start": serde_json::Value::Null,
-        "end": serde_json::Value::Null,
-        "type": result_type,
-        "side": side,
-        "num_results": num_results,
-        "start_results": start_results,
-        "user_token": serde_json::Value::Null
-    });
-    let res = client
-        .post("https://lineupsvalorant.com/get_results")
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach lineups API: {e}"))?;
-    res.json::<serde_json::Value>()
-        .await
-        .map_err(|e| format!("Invalid lineups JSON: {e}"))
+    // The API caps each page at 30 results sorted by score, so newer
+    // lineups sit deep in the list. Paginate until num_results are
+    // collected (max 10 pages) so latest-only filtering has a real pool.
+    let mut all_results: Vec<serde_json::Value> = Vec::new();
+    let mut total: serde_json::Value = serde_json::Value::Null;
+    let mut offset = start_results;
+    for _ in 0..10 {
+        if (all_results.len() as u32) >= num_results {
+            break;
+        }
+        let payload = serde_json::json!({
+            "map": map,
+            "abilities": abilities,
+            "start": serde_json::Value::Null,
+            "end": serde_json::Value::Null,
+            "type": result_type,
+            "side": side,
+            "num_results": num_results,
+            "start_results": offset,
+            "user_token": serde_json::Value::Null
+        });
+        let res = client
+            .post("https://lineupsvalorant.com/get_results")
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to reach lineups API: {e}"))?;
+        let page = res
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("Invalid lineups JSON: {e}"))?;
+        if total.is_null() {
+            total = page["num_results"].clone();
+        }
+        let batch = page["results"].as_array().cloned().unwrap_or_default();
+        let batch_len = batch.len() as u32;
+        all_results.extend(batch);
+        if batch_len == 0 {
+            break;
+        }
+        offset += batch_len;
+        if let Some(t) = total.as_u64() {
+            if offset as u64 >= t {
+                break;
+            }
+        }
+    }
+    all_results.truncate(num_results as usize);
+    Ok(serde_json::json!({
+        "results": all_results,
+        "num_results": total,
+    }))
 }
 
 #[tauri::command]

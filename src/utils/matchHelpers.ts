@@ -14,10 +14,12 @@ export function mapLineupAbilityName(name: string): string {
 
 /**
  * lineupsvalorant.com cross-tags shared-trajectory projectiles in a colon-separated
- * `abilities` string (e.g. `"Snake Bite:Slow Orb"` for a Viper molly that happens
- * to share a throw arc with Sage's Slow Orb). The first entry is the lineup's
- * actual primary ability; keep only rows whose primary ability belongs to the
- * requested set. Non-string / empty values (such as setups) pass through.
+ * `abilities` string (e.g. `"Slow Orb:Snake Bite"`). The entry order is NOT
+ * reliable: that Sage-first row is actually a Viper molly (title/images), and
+ * `"Slow Orb:Razorvine"` is not a Sage throw either. The only rows we can
+ * trust to belong to the requested agent are single-ability rows, so keep
+ * only those whose one ability is in the requested set. Non-string / empty
+ * values (setups) pass through.
  */
 export function matchesPrimaryLineupAbility(
   rawAbilities: unknown,
@@ -25,9 +27,24 @@ export function matchesPrimaryLineupAbility(
 ): boolean {
   if (allowedAbilities.length === 0) return true;
   if (typeof rawAbilities !== "string" || !rawAbilities.trim()) return true;
-  const primary = rawAbilities.split(":")[0].trim().toLowerCase();
-  if (!primary) return true;
-  return allowedAbilities.some((a) => a.trim().toLowerCase() === primary);
+  const entries = [...new Set(rawAbilities.split(":").map((e) => e.trim().toLowerCase()).filter(Boolean))];
+  if (entries.length !== 1) return false;
+  return allowedAbilities.some((a) => a.trim().toLowerCase() === entries[0]);
+}
+
+/**
+ * Latest-only: the dataset carries no patch/version field in list results,
+ * and ids are auto-increment upload order (id 6000 ≈ Jul 2025, 7000 ≈
+ * Oct 2025, 8500 ≈ Oct 2026). Drop lineups older than id 6000 and sort
+ * newest first. Setup ids are a separate small sequence with no reliable
+ * date mapping, so setups are only sorted newest first.
+ */
+export function keepLatestLineups<T extends { id?: number }>(
+  rows: T[],
+  resultType: "lineup" | "setup"
+): T[] {
+  const kept = resultType === "lineup" ? rows.filter((r) => (r.id ?? 0) >= 6000) : [...rows];
+  return kept.sort((a, b) => (b.id ?? 0) - (a.id ?? 0));
 }
 
 export function formatQueueName(queueId?: string | null): string {

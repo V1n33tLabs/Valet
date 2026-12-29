@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Brush, ChevronLeft, ChevronRight, Crosshair, Eraser, Hand, Loader2, MapPin, Minus, Plus, RotateCcw, Search, X } from "lucide-react";
-import { mapLineupAbilityName, matchesPrimaryLineupAbility } from "../utils/matchHelpers";
+import { mapLineupAbilityName, matchesPrimaryLineupAbility, keepLatestLineups } from "../utils/matchHelpers";
 
 // Paint-to-find lineup finder.
 // Paint where utility should land on the minimap; we match the painted
@@ -232,22 +232,22 @@ export function LineupFinder() {
       ? [mapLineupAbilityName(abilityName)]
       : abilities.map((ab) => mapLineupAbilityName(ab.displayName));
     try {
-      const pages = await Promise.all(
-        [0, 100].map((startResults) =>
-          invoke<{ results?: Omit<ThrowResult, "matchRank">[] }>("fetch_lineups_results", {
-            map: mapName,
-            resultType: "lineup",
-            side,
-            abilities: apiAbilities,
-            startResults,
-            numResults: 100,
-          }).catch(() => ({ results: [] }))
-        )
-      );
-      const res = { results: pages.flatMap((pg) => pg.results ?? []) };
+      const res = await invoke<{ results?: Omit<ThrowResult, "matchRank">[] }>(
+        "fetch_lineups_results",
+        {
+          map: mapName,
+          resultType: "lineup",
+          side,
+          abilities: apiAbilities,
+          startResults: 0,
+          numResults: 200,
+        }
+      ).catch(() => ({ results: [] }));
       const nearNames = nearestCallouts.map((n) => n.c);
-      const ranked: ThrowResult[] = (res.results ?? [])
-        .filter((r) => matchesPrimaryLineupAbility(r.abilities, apiAbilities))
+      const ranked: ThrowResult[] = keepLatestLineups(
+        (res.results ?? []).filter((r) => matchesPrimaryLineupAbility(r.abilities, apiAbilities)),
+        "lineup"
+      )
         .map((r) => {
           const end = (r.end ?? "").toLowerCase();
           let matchRank = 3;

@@ -30,6 +30,7 @@ import type {
 import {
   mapLineupAbilityName,
   matchesPrimaryLineupAbility,
+  keepLatestLineups,
   resolveAgent,
   resolveMapAsset,
   resolveMapName,
@@ -413,20 +414,20 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
       side: apiSide,
       abilities,
       startResults: 0,
-      numResults: lineupType === "lineup" ? 50 : 15,
+      numResults: lineupType === "lineup" ? 150 : 60,
     })
       .then((res) => {
         if (cancelled) return;
         const mapped = (res.results ?? []).map((r) => ({ ...r, type: (r.type ?? lineupType) as "lineup" | "setup" }));
-        const filtered =
+        const filtered = keepLatestLineups(
           lineupType === "lineup"
             ? mapped.filter((r) => matchesPrimaryLineupAbility(r.abilities, abilities))
-            : mapped;
+            : mapped,
+          lineupType
+        );
         const rows = filtered.slice(0, 15);
         setLiveLineups(rows);
-        setLiveLineupsTotal(
-          lineupType === "lineup" ? filtered.length : (res.num_results ?? rows.length)
-        );
+        setLiveLineupsTotal(filtered.length);
       })
       .catch(() => {
         if (!cancelled) {
@@ -2273,7 +2274,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                 disabled={activeLineupModal.step === 0}
                 className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-xs font-bold text-white"
               >
-                â† Previous
+                Previous
               </button>
               <span className="text-xs font-mono text-gray-400">
                 {activeLineupModal.step + 1} of {activeLineupModal.images.length}
@@ -2287,7 +2288,7 @@ export function LiveMatchView({ accounts, activeAccount }: LiveMatchViewProps) {
                 disabled={activeLineupModal.step >= activeLineupModal.images.length - 1}
                 className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-40 text-xs font-bold text-white"
               >
-                Next â†’
+                Next
               </button>
             </div>
             {activeLineupModal.description && (
