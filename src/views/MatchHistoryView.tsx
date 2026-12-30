@@ -1085,9 +1085,16 @@ export function MatchHistoryView({ accounts, activeAccount }: MatchHistoryViewPr
                             matchDetails[m.matchId].players[0]
                           )?.puuid;
 
+                          const myTeamKey =
+                            matchDetails[m.matchId].players.find(
+                              (p) => selectedAccount?.puuid && p.puuid === selectedAccount.puuid
+                            )?.teamId ?? "Blue";
+                          const orderedTeams: readonly ("Blue" | "Red")[] =
+                            myTeamKey === "Red" ? ["Red", "Blue"] : ["Blue", "Red"];
                           return (
                             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                              {(["Blue", "Red"] as const).map((teamKey) => {
+                              {orderedTeams.map((teamKey) => {
+                                const isAllyTeam = teamKey === myTeamKey;
                                 const teamPlayers = matchDetails[m.matchId].players.filter(
                                   (p) => p.teamId === teamKey
                                 );
@@ -1099,10 +1106,10 @@ export function MatchHistoryView({ accounts, activeAccount }: MatchHistoryViewPr
                                     <div className="flex items-center justify-between px-1">
                                       <span
                                         className={`text-[11px] font-black uppercase tracking-wider ${
-                                          teamKey === "Blue" ? "text-sky-400" : "text-[#ff4655]"
+                                          isAllyTeam ? "text-sky-400" : "text-[#ff4655]"
                                         }`}
                                       >
-                                        {teamKey === "Blue" ? "Ally Team" : "Enemy Team"}
+                                        {isAllyTeam ? "Ally Team" : "Enemy Team"}
                                       </span>
                                       <span className="text-[10px] text-gray-500">{teamPlayers.length} players</span>
                                     </div>
